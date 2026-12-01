@@ -151,7 +151,9 @@ class MeshCoreRepeaterFirmwareRefreshButton(CoordinatorEntity, ButtonEntity):
             raise HomeAssistantError("MeshCore device is not connected")
 
         contact = self.coordinator.api.contact_by_prefix(self.pubkey_prefix)
-        self.coordinator.require_mesh_budget(classify_lane(OP_FIRMWARE, contact))
+        self.coordinator.require_mesh_budget(
+            classify_lane(OP_FIRMWARE, contact), contact
+        )
 
         try:
             await async_refresh_repeater_firmware(

@@ -214,7 +214,7 @@ async def test_governed_charges_a_direct_message_and_defers_when_short(
         blocking=True,
     )
     assert _credits(governed, LANE_MESSAGES) == before - 1
-    assert governed.coordinator._rate_limiter.get_tokens() == 20
+    assert governed.coordinator._rate_limiter.get_tokens() == 30
 
     _drain(governed, LANE_MESSAGES)
     with pytest.raises(HomeAssistantError) as refused:
@@ -227,14 +227,15 @@ async def test_governed_charges_a_direct_message_and_defers_when_short(
     assert "seconds" in refused.value.translation_placeholders
 
 
-async def test_governed_charges_a_channel_message_to_the_message_lane(
+async def test_governed_charges_a_channel_message_to_the_flood_lane(
     hass: HomeAssistant, governed: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A channel message is the user's own send, so it spends their lane."""
+    """A channel message rebroadcasts across the mesh, so it spends flood."""
     monkeypatch.setattr(services, "time", SimpleNamespace(time=lambda: NOW))
     key = governed.radio.key("send_chan_msg", 0, "hi", timestamp=NOW)
     governed.radio.script[key] = Event(EventType.OK, {})
-    before = _credits(governed, LANE_MESSAGES)
+    before_flood = _credits(governed, LANE_FLOOD)
+    before_messages = _credits(governed, LANE_MESSAGES)
 
     await hass.services.async_call(
         DOMAIN, SERVICE_SEND_CHANNEL_MESSAGE, {ATTR_CHANNEL_IDX: 0, ATTR_MESSAGE: "hi"},
@@ -242,8 +243,37 @@ async def test_governed_charges_a_channel_message_to_the_message_lane(
     )
 
     assert key in governed.radio.calls
+    assert _credits(governed, LANE_FLOOD) == before_flood - 1
+    assert _credits(governed, LANE_MESSAGES) == before_messages
+
+
+async def test_zero_hop_direct_messages_pay_quarter_credit(
+    hass: HomeAssistant, governed: SimpleNamespace
+) -> None:
+    """Four 0-hop direct messages spend one whole credit from messages."""
+    zero_prefix = "112233445566"
+    zero_contact = {
+        "public_key": zero_prefix + "33" * 26,
+        "adv_name": "Rooftop",
+        "out_path_len": 0,
+        "out_path_hash_mode": 0,
+        "added_to_node": True,
+    }
+    governed.radio.contacts[zero_contact["public_key"]] = zero_contact
+    governed.radio.script[governed.radio.key("send_msg", zero_contact, "ver")] = Event(
+        EventType.MSG_SENT, {"expected_ack": b"\x01\x02\x03\x04", "suggested_timeout": 80}
+    )
+    before = _credits(governed, LANE_MESSAGES)
+
+    for _ in range(4):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SEND_MESSAGE,
+            {ATTR_PUBKEY_PREFIX: zero_prefix, ATTR_MESSAGE: "ver"},
+            blocking=True,
+        )
+
     assert _credits(governed, LANE_MESSAGES) == before - 1
-    assert _credits(governed, LANE_FLOOD) == 5
 
 
 async def test_mesh_round_trip_does_not_block_a_local_command(
@@ -408,7 +438,10 @@ async def test_an_empty_flood_lane_defers_only_the_unrouted_node(
         EventType.MSG_SENT, {"expected_ack": ACK, "suggested_timeout": 80}
     )
 
-    _drain(governed, LANE_FLOOD)
+    while coordinator._rate_limiter.try_consume(LANE_FLOOD, scheduled=True):
+        pass
+    assert _credits(governed, LANE_FLOOD) == 2
+
     await coordinator._update_repeater(
         {"name": "Flooder", "pubkey_prefix": UNROUTED_PREFIX, "update_interval": 7200}
     )
@@ -419,7 +452,7 @@ async def test_an_empty_flood_lane_defers_only_the_unrouted_node(
     assert unrouted_request not in radio.calls
     assert coordinator._repeater_consecutive_failures.get(UNROUTED_PREFIX, 0) == 0
     due = coordinator._next_repeater_update_times[UNROUTED_PREFIX]
-    assert 170 <= due - coordinator._current_time() <= 180
+    assert 110 <= due - coordinator._current_time() <= 120
     deferred = coordinator.deferred_nodes()
     assert deferred == [{"name": "Flooder", "lane": LANE_FLOOD, "until": iso_timestamp(due)}]
     assert coordinator.traffic_attributes()["deferred_nodes"] == deferred
@@ -432,14 +465,31 @@ async def test_an_empty_flood_lane_defers_only_the_unrouted_node(
         {"name": "Repeater", "pubkey_prefix": PREFIX, "update_interval": 7200}
     )
     assert coordinator._repeater_consecutive_failures[PREFIX] == 0
-    assert _credits(governed, LANE_DIRECT) == 19
+    assert _credits(governed, LANE_DIRECT) == 29
 
     await hass.services.async_call(
         DOMAIN, SERVICE_SEND_MESSAGE, {ATTR_PUBKEY_PREFIX: PREFIX, ATTR_MESSAGE: "hi"},
         blocking=True,
     )
     assert radio.key("send_msg", CONTACT, "hi") in radio.calls
-    assert _credits(governed, LANE_MESSAGES) == 9
+    assert _credits(governed, LANE_MESSAGES) == 29
+
+
+async def test_governed_scales_minimum_poll_interval_with_repeater_count(
+    governed: SimpleNamespace,
+) -> None:
+    """Twenty repeaters configured at 300 s are paced to the governed floor."""
+    coordinator = governed.coordinator
+    coordinator._tracked_repeaters = [
+        {
+            "name": f"R{i}",
+            "pubkey_prefix": f"{i:012x}",
+            "update_interval": 300,
+            "telemetry_enabled": True,
+        }
+        for i in range(20)
+    ]
+    assert coordinator.get_device_update_interval(f"{0:012x}") == 1200
 
 
 async def test_the_rate_limiter_sensor_publishes_the_lane_rates(
@@ -449,16 +499,16 @@ async def test_the_rate_limiter_sensor_publishes_the_lane_rates(
     assert RateLimiterSensor(legacy.coordinator).extra_state_attributes is None
 
     sensor = RateLimiterSensor(governed.coordinator)
-    assert sensor.native_value == 20
+    assert sensor.native_value == 30
     attributes = sensor.extra_state_attributes
     assert attributes is not None
     assert attributes["policy"] == POLICY_GOVERNED
-    assert attributes["flood_capacity"] == 5
-    assert attributes["flood_refill_per_hour"] == 20
-    assert attributes["direct_capacity"] == 20
-    assert attributes["direct_refill_per_hour"] == 120
-    assert attributes["messages_capacity"] == 10
-    assert attributes["messages_refill_per_hour"] == 60
+    assert attributes["flood_capacity"] == 10
+    assert attributes["flood_refill_per_hour"] == 30
+    assert attributes["direct_capacity"] == 30
+    assert attributes["direct_refill_per_hour"] == 180
+    assert attributes["messages_capacity"] == 30
+    assert attributes["messages_refill_per_hour"] == 90
     assert attributes["deferred_nodes"] == []
     assert attributes["direct_next_eligible"] is None
 

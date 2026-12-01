@@ -67,8 +67,11 @@ from .traffic import (
     backoff_delay,
     classify_lane,
     denial_counts_as_failure,
+    effective_poll_interval,
     heals_path,
     iso_timestamp,
+    poll_units,
+    request_cost,
     resolve_policy,
     should_login,
     should_reset_path,
@@ -815,6 +818,15 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         self._reliability_stats[stats_key] = self._reliability_stats.get(stats_key, 0) + 1
 
 
+    def _effective_update_interval(self, configured: int) -> int:
+        """Return ``configured`` clamped up to the governed minimum poll interval."""
+        units = poll_units(
+            self._tracked_repeaters or (),
+            self._tracked_clients or (),
+            self._auto_disabled_devices,
+        )
+        return effective_poll_interval(self._traffic_policy, configured, units)
+
     def get_device_update_interval(self, pubkey_prefix: str) -> int:
         """Return a tracked node's update interval, repeater configs first.
 
@@ -833,28 +845,29 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                     pubkey_prefix.startswith(config_prefix)
                     or config_prefix.startswith(pubkey_prefix)
                 ):
-                    return node_config.get(key, default)
-        return DEFAULT_CLIENT_UPDATE_INTERVAL
+                    return self._effective_update_interval(node_config.get(key, default))
+        return self._effective_update_interval(DEFAULT_CLIENT_UPDATE_INTERVAL)
     
     @property
     def traffic_policy(self) -> TrafficPolicy:
         """Return the traffic policy this entry runs under."""
         return self._traffic_policy
 
-    def check_interactive_budget(self, lane: Lane) -> float:
+    def check_interactive_budget(self, lane: Lane, contact: Any = None) -> float:
         """Charge a user-driven mesh send; seconds to wait when it is refused.
 
         Frozen under legacy, where service calls have never touched the budget.
         """
         if self._traffic_policy != POLICY_GOVERNED:
             return 0.0
-        if self._rate_limiter.try_consume(lane):
+        cost = request_cost(lane, contact)
+        if self._rate_limiter.try_consume(lane, cost):
             return 0.0
-        return self._rate_limiter.next_eligible(lane)
+        return self._rate_limiter.next_eligible(lane, cost)
 
-    def require_mesh_budget(self, lane: Lane) -> None:
+    def require_mesh_budget(self, lane: Lane, contact: Any = None) -> None:
         """Charge an interactive mesh send, refusing the call when credit is short."""
-        wait = self.check_interactive_budget(lane)
+        wait = self.check_interactive_budget(lane, contact)
         if not wait:
             return
         seconds = max(1, int(wait))
@@ -1377,16 +1390,17 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         timestamps in a rolling 48 h window.
         """
         lane = classify_lane(OP_NEIGHBOURS, contact)
+        cost = request_cost(lane, contact)
 
         def charge_page(_page: int) -> bool:
             """Pay for one more page; legacy paid for the whole scan up front."""
             if self._traffic_policy != POLICY_GOVERNED:
                 return True
-            return self._rate_limiter.try_consume(lane)
+            return self._rate_limiter.try_consume(lane, cost, scheduled=True)
 
         try:
             # Legacy pays one token for the whole scan; governed pays per page.
-            if not self._rate_limiter.try_consume(lane):
+            if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
                 self.logger.debug(f"Rate limited: skipping neighbor fetch for {repeater_name}")
                 return
 
@@ -1676,8 +1690,10 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self.logger.warning(f"Cannot update repeater with missing pubkey_prefix or name: {repeater_config}")
             return
 
-        update_interval = repeater_config.get(
-            CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL
+        update_interval = self._effective_update_interval(
+            repeater_config.get(
+                CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL
+            )
         )
         lane: Lane = LANE_FLOOD
         try:
@@ -1701,6 +1717,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             lane = classify_lane(
                 OP_STATUS, contact, path_reset=pubkey_prefix in self._path_reset_pending
             )
+            cost = request_cost(lane, contact)
 
             if should_login(
                 self._traffic_policy,
@@ -1710,7 +1727,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             ):
                 self.logger.info(f"Attempting login to repeater {repeater_name} after {failure_count} failures")
 
-                if not self._rate_limiter.try_consume(lane):
+                if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
                     self.logger.debug(f"Rate limited: skipping login to {repeater_name}")
                     if denial_counts_as_failure(self._traffic_policy):
                         # Legacy has never counted this one against the
@@ -1718,7 +1735,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                         self._increment_failure(pubkey_prefix)
                         self._apply_backoff(pubkey_prefix, failure_count + 1, update_interval)
                     else:
-                        self._defer_node(pubkey_prefix, repeater_name, lane, OP_STATUS)
+                        self._defer_node(pubkey_prefix, repeater_name, lane, OP_STATUS, cost)
                     return
 
                 try:
@@ -1746,14 +1763,14 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
 
             self.logger.debug(f"Sending status request to repeater: {repeater_name} ({pubkey_prefix})")
 
-            if not self._rate_limiter.try_consume(lane):
+            if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
                 self.logger.debug(f"Rate limited: skipping status request to {repeater_name}")
                 if denial_counts_as_failure(self._traffic_policy):
                     await self._record_node_failure(
                         pubkey_prefix, failure_count + 1, update_interval, "repeater"
                     )
                 else:
-                    self._defer_node(pubkey_prefix, repeater_name, lane, OP_STATUS)
+                    self._defer_node(pubkey_prefix, repeater_name, lane, OP_STATUS, cost)
                 return
 
             self._begin_attempt(pubkey_prefix, OP_STATUS)
@@ -1846,7 +1863,9 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         Governed only. The burst costs one flood credit however many discoveries
         it sends, and stops at the first route the node returns.
         """
-        if not heals_path(self._traffic_policy) or not self._rate_limiter.try_consume(LANE_FLOOD):
+        if not heals_path(self._traffic_policy) or not self._rate_limiter.try_consume(
+            LANE_FLOOD, scheduled=True
+        ):
             return False
         prefix = node_config.get("pubkey_prefix", "")
         name = node_config.get("name", prefix)
@@ -1888,7 +1907,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self._next_repeater_update_times[pubkey_prefix] = when
 
     def _defer_node(
-        self, pubkey_prefix: str, node_name: str, lane: Lane, update_type: str
+        self,
+        pubkey_prefix: str,
+        node_name: str,
+        lane: Lane,
+        update_type: str,
+        cost: float = 1.0,
     ) -> None:
         """Push a node's next attempt to the moment its lane can pay for it.
 
@@ -1897,7 +1921,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         filling the log on every tick.
         """
         now = self._current_time()
-        until = now + int(self._rate_limiter.next_eligible(lane))
+        until = now + int(self._rate_limiter.next_eligible(lane, cost, scheduled=True))
         self._set_next_due(pubkey_prefix, update_type, until)
         self._deferred_nodes[(pubkey_prefix, update_type)] = {
             "name": node_name,
@@ -1947,28 +1971,31 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             return
 
         # Repeaters and clients name their interval differently
-        update_interval = (node_config.get(CONF_REPEATER_UPDATE_INTERVAL) or
-                          node_config.get(CONF_CLIENT_UPDATE_INTERVAL, DEFAULT_CLIENT_UPDATE_INTERVAL))
+        update_interval = self._effective_update_interval(
+            node_config.get(CONF_REPEATER_UPDATE_INTERVAL)
+            or node_config.get(CONF_CLIENT_UPDATE_INTERVAL, DEFAULT_CLIENT_UPDATE_INTERVAL)
+        )
 
         failure_count = self._telemetry_consecutive_failures.get(pubkey_prefix, 0)
         has_path = bool(contact) and contact.get("out_path_len", -1) > -1
         lane = classify_lane(
             OP_TELEMETRY, contact, path_reset=pubkey_prefix in self._path_reset_pending
         )
+        cost = request_cost(lane, contact)
 
         await asyncio.sleep(random.uniform(0, MAX_RANDOM_DELAY))
 
         try:
             self.logger.debug(f"Sending telemetry request to node: {node_name} ({pubkey_prefix})")
 
-            if not self._rate_limiter.try_consume(lane):
+            if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
                 self.logger.debug(f"Rate limited: skipping telemetry request to {node_name}")
                 if denial_counts_as_failure(self._traffic_policy):
                     await self._record_node_failure(
                         pubkey_prefix, failure_count + 1, update_interval, "telemetry"
                     )
                 else:
-                    self._defer_node(pubkey_prefix, node_name, lane, OP_TELEMETRY)
+                    self._defer_node(pubkey_prefix, node_name, lane, OP_TELEMETRY, cost)
                 return
 
             self._begin_attempt(pubkey_prefix, OP_TELEMETRY)

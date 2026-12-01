@@ -22,7 +22,7 @@ class TokenBucket:
             refill_rate_seconds: Seconds to add one token
         """
         self.capacity = capacity
-        self.tokens = capacity
+        self.tokens: float = float(capacity)
         self.refill_rate = refill_rate_seconds
         self.last_refill = self.now()
 
@@ -41,36 +41,37 @@ class TokenBucket:
         elapsed = time.monotonic() - self.last_refill
         tokens_to_add = int(elapsed / self.refill_rate)
         if tokens_to_add > 0:
-            self.tokens = min(self.capacity, self.tokens + tokens_to_add)
+            self.tokens = min(float(self.capacity), round(self.tokens + tokens_to_add, 6))
             self.last_refill += tokens_to_add * self.refill_rate
 
     def get_tokens(self) -> int:
-        """Get current token count (with refill applied).
+        """Get current whole token count (with refill applied).
 
         Returns:
-            Current number of tokens available
+            Current number of whole tokens available
         """
         self._refill()
-        return self.tokens
+        return int(self.tokens)
 
-    def try_consume(self, tokens: int = 1) -> bool:
+    def try_consume(self, tokens: float = 1, *, reserve: float = 0.0) -> bool:
         """Try to consume tokens without waiting.
 
         Args:
             tokens: Number of tokens to consume (default 1)
+            reserve: Minimum balance that must remain after consuming
 
         Returns:
             True if tokens were consumed, False if not enough tokens available
         """
         self._refill()
 
-        if self.tokens >= tokens:
-            self.tokens -= tokens
+        if self.tokens - tokens >= reserve - 1e-9:
+            self.tokens = max(0.0, round(self.tokens - tokens, 6))
             return True
 
         return False
 
-    async def consume(self, tokens: int = 1) -> None:
+    async def consume(self, tokens: float = 1) -> None:
         """Consume tokens, waiting if necessary.
 
         If enough tokens are available, consumes immediately.
@@ -81,8 +82,8 @@ class TokenBucket:
         """
         self._refill()
 
-        if self.tokens >= tokens:
-            self.tokens -= tokens
+        if self.tokens >= tokens - 1e-9:
+            self.tokens = max(0.0, round(self.tokens - tokens, 6))
             return
 
         # Not enough tokens - calculate wait time
@@ -96,4 +97,4 @@ class TokenBucket:
 
         # After waiting, refill and consume
         self._refill()
-        self.tokens -= tokens
+        self.tokens = max(0.0, round(self.tokens - tokens, 6))

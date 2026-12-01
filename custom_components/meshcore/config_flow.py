@@ -84,7 +84,6 @@ from .const import (
     DEFAULT_SELF_TELEMETRY_INTERVAL,
     DEFAULT_TCP_PORT,
     DOMAIN,
-    MIN_UPDATE_INTERVAL,
     NEW_ENTRY_TRAFFIC_POLICY,
     NodeType,
 )
@@ -96,6 +95,8 @@ from .traffic import (
     POLICY_LEGACY,
     TRAFFIC_POLICIES,
     classify_lane,
+    min_poll_interval,
+    poll_units,
     resolve_policy,
 )
 
@@ -726,31 +727,49 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             errors = {}
             
         # Get values from user_input or use defaults
+        min_interval = self._min_update_interval(extra_units=1)
+        default_name = None
         default_password = ""
-        default_interval = DEFAULT_REPEATER_UPDATE_INTERVAL
+        default_interval = max(DEFAULT_REPEATER_UPDATE_INTERVAL, min_interval)
         default_telemetry = False
         default_disable_path_reset = False
         default_neighbors_enabled = False
 
         if user_input:
+            candidate_name = user_input.get(CONF_REPEATER_NAME)
+            if candidate_name in repeater_dict:
+                default_name = candidate_name
             default_password = user_input.get(CONF_REPEATER_PASSWORD, "")
-            default_interval = user_input.get(CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL)
+            default_interval = max(
+                user_input.get(CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL),
+                min_interval,
+            )
             default_telemetry = user_input.get(CONF_REPEATER_TELEMETRY_ENABLED, False)
             default_disable_path_reset = user_input.get(CONF_REPEATER_DISABLE_PATH_RESET, False)
             default_neighbors_enabled = user_input.get(CONF_REPEATER_NEIGHBORS_ENABLED, False)
 
+        name_field = (
+            vol.Required(CONF_REPEATER_NAME, default=default_name)
+            if default_name is not None
+            else vol.Required(CONF_REPEATER_NAME)
+        )
         return self.async_show_form(
             step_id="add_repeater",
             data_schema=vol.Schema({
-                vol.Required(CONF_REPEATER_NAME): vol.In(repeater_dict.keys()),
+                name_field: vol.In(repeater_dict.keys()),
                 vol.Optional(CONF_REPEATER_PASSWORD, default=default_password): _password_selector(),
                 vol.Optional(CONF_REPEATER_TELEMETRY_ENABLED, default=default_telemetry): bool,
                 vol.Optional(CONF_REPEATER_NEIGHBORS_ENABLED, default=default_neighbors_enabled): bool,
-                vol.Optional(CONF_REPEATER_UPDATE_INTERVAL, default=default_interval): vol.All(cv.positive_int, vol.Range(min=MIN_UPDATE_INTERVAL)),
+                vol.Optional(CONF_REPEATER_UPDATE_INTERVAL, default=default_interval): vol.All(cv.positive_int, vol.Range(min=min_interval)),
                 vol.Optional(CONF_REPEATER_DISABLE_PATH_RESET, default=default_disable_path_reset): bool,
             }),
             errors=errors,
         )
+
+    def _min_update_interval(self, extra_units: int = 0) -> int:
+        """Return the policy's minimum poll interval for the entry's tracked nodes."""
+        units = poll_units(self.repeater_subscriptions, self.tracked_clients) + extra_units
+        return min_poll_interval(resolve_policy(self.config_entry), units)
         
     async def async_step_add_repeater(self, user_input=None):
         """Handle adding a new repeater subscription."""
@@ -818,7 +837,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return self._show_add_repeater_form(repeater_dict, errors, user_input)
             
         lane = classify_lane(OP_LOGIN, contact)
-        wait = coordinator.check_interactive_budget(lane)
+        wait = coordinator.check_interactive_budget(lane, contact)
         if wait:
             errors["base"] = (
                 f"Mesh traffic {lane} lane is empty. Try again in {int(wait)} seconds."
@@ -835,7 +854,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         # Login succeeded; the version query is best effort, pays for its own
         # send, and its answer is an observation kept on the coordinator
         # rather than in the entry.
-        if not coordinator.check_interactive_budget(classify_lane(OP_FIRMWARE, contact)):
+        if not coordinator.check_interactive_budget(
+            classify_lane(OP_FIRMWARE, contact), contact
+        ):
             ver = await self._query_repeater_firmware(pubkey_prefix, authenticate=False)
             if ver != "Unknown":
                 coordinator.set_repeater_firmware(pubkey_prefix, ver)
@@ -880,19 +901,21 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             display_name = f"{name} ({prefix})"
             client_dict[display_name] = (prefix, name)
             
+        min_interval = self._min_update_interval(extra_units=1)
+        default_client_interval = max(DEFAULT_CLIENT_UPDATE_INTERVAL, min_interval)
         if user_input is None:
             return self.async_show_form(
                 step_id="add_client",
                 data_schema=vol.Schema({
                     vol.Required(CONF_CLIENT_NAME): vol.In(client_dict.keys()),
-                    vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=DEFAULT_CLIENT_UPDATE_INTERVAL): vol.All(cv.positive_int, vol.Range(min=MIN_UPDATE_INTERVAL)),
+                    vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=default_client_interval): vol.All(cv.positive_int, vol.Range(min=min_interval)),
                     vol.Optional(CONF_CLIENT_DISABLE_PATH_RESET, default=False): bool,
                 }),
                 errors=errors,
             )
             
         selected_client = user_input.get(CONF_CLIENT_NAME)
-        update_interval = user_input.get(CONF_CLIENT_UPDATE_INTERVAL, DEFAULT_CLIENT_UPDATE_INTERVAL)
+        update_interval = user_input.get(CONF_CLIENT_UPDATE_INTERVAL, default_client_interval)
         disable_path_reset = user_input.get(CONF_CLIENT_DISABLE_PATH_RESET, False)
 
         # Extract pubkey prefix and name from selection
@@ -908,9 +931,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return self.async_show_form(
                 step_id="add_client",
                 data_schema=vol.Schema({
-                    vol.Required(CONF_CLIENT_NAME): vol.In(client_dict.keys()),
-                    vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=DEFAULT_CLIENT_UPDATE_INTERVAL): vol.All(cv.positive_int, vol.Range(min=MIN_UPDATE_INTERVAL)),
-                    vol.Optional(CONF_CLIENT_DISABLE_PATH_RESET, default=False): bool,
+                    vol.Required(CONF_CLIENT_NAME, default=selected_client): vol.In(client_dict.keys()),
+                    vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=max(update_interval, min_interval)): vol.All(cv.positive_int, vol.Range(min=min_interval)),
+                    vol.Optional(CONF_CLIENT_DISABLE_PATH_RESET, default=disable_path_reset): bool,
                 }),
                 errors=errors,
             )
@@ -1350,7 +1373,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return
 
         contact = coordinator.api.contact_by_prefix(pubkey_prefix)
-        wait = coordinator.check_interactive_budget(classify_lane(OP_FIRMWARE, contact))
+        wait = coordinator.check_interactive_budget(
+            classify_lane(OP_FIRMWARE, contact), contact
+        )
         if wait:
             _LOGGER.info(
                 "Skipped firmware query for %s: mesh budget is short for %d seconds",
@@ -1421,13 +1446,17 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return await self.async_step_init()
 
         # Show current settings
+        min_interval = self._min_update_interval()
+        current_interval = repeater.get(
+            CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL
+        )
         return self.async_show_form(
             step_id="edit_repeater",
             data_schema=vol.Schema({
                 vol.Optional(CONF_REPEATER_PASSWORD): _password_selector(),
                 vol.Optional(CONF_REPEATER_TELEMETRY_ENABLED, default=repeater.get(CONF_REPEATER_TELEMETRY_ENABLED, False)): bool,
                 vol.Optional(CONF_REPEATER_NEIGHBORS_ENABLED, default=repeater.get(CONF_REPEATER_NEIGHBORS_ENABLED, False)): bool,
-                vol.Optional(CONF_REPEATER_UPDATE_INTERVAL, default=repeater.get(CONF_REPEATER_UPDATE_INTERVAL, DEFAULT_REPEATER_UPDATE_INTERVAL)): vol.All(cv.positive_int, vol.Range(min=MIN_UPDATE_INTERVAL)),
+                vol.Optional(CONF_REPEATER_UPDATE_INTERVAL, default=max(current_interval, min_interval)): vol.All(cv.positive_int, vol.Range(min=min_interval)),
                 vol.Optional(CONF_REPEATER_DISABLE_PATH_RESET, default=repeater.get(CONF_REPEATER_DISABLE_PATH_RESET, False)): bool,
                 vol.Optional(CONF_DEVICE_DISABLED, default=repeater.get(CONF_DEVICE_DISABLED, False)): bool,
             }),
@@ -1462,10 +1491,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             return await self.async_step_init()
 
         # Show current settings
+        min_interval = self._min_update_interval()
+        current_interval = client.get(
+            CONF_CLIENT_UPDATE_INTERVAL, DEFAULT_CLIENT_UPDATE_INTERVAL
+        )
         return self.async_show_form(
             step_id="edit_client",
             data_schema=vol.Schema({
-                vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=client.get(CONF_CLIENT_UPDATE_INTERVAL, DEFAULT_CLIENT_UPDATE_INTERVAL)): vol.All(cv.positive_int, vol.Range(min=MIN_UPDATE_INTERVAL)),
+                vol.Optional(CONF_CLIENT_UPDATE_INTERVAL, default=max(current_interval, min_interval)): vol.All(cv.positive_int, vol.Range(min=min_interval)),
                 vol.Optional(CONF_CLIENT_DISABLE_PATH_RESET, default=client.get(CONF_CLIENT_DISABLE_PATH_RESET, False)): bool,
                 vol.Optional(CONF_DEVICE_DISABLED, default=client.get(CONF_DEVICE_DISABLED, False)): bool,
             }),

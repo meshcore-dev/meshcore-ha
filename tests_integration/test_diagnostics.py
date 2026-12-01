@@ -80,7 +80,7 @@ async def test_diagnostics_describe_the_entry_without_secrets(hass, mesh):
     assert result["connection"]["pubkey_prefix"] == "cc" * 6
     assert "cc" * 32 not in dumped
     assert result["traffic"]["policy"] == "governed"
-    assert result["traffic"]["lanes"]["flood_capacity"] == 5
+    assert result["traffic"]["lanes"]["flood_capacity"] == 10
     repeater, client = result["nodes"]
     assert repeater["pubkey_prefix"] == REPEATER
     assert repeater["route"] == {"type": "direct", "path_len": 2}

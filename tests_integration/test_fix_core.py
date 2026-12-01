@@ -185,9 +185,9 @@ def test_partial_refill_remaining_time_and_legacy_spacing(monkeypatch):
     while legacy.try_consume():
         pass
     clock.value += 45
-    assert governed.next_eligible(LANE_FLOOD) == 135
+    assert governed.next_eligible(LANE_FLOOD) == 75
     assert legacy.next_eligible() == 120
-    clock.value += 135
+    clock.value += 75
     assert governed.next_eligible(LANE_FLOOD) == 0
 
 

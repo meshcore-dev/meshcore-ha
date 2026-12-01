@@ -125,12 +125,14 @@ def test_governed_auto_disable_covers_both_types_in_both_loops(
 
 
 
+DIRECT_ZERO_HOP = {"out_path_len": 0}
 ROUTED = {"out_path_len": 2}
 UNROUTED = {"out_path_len": -1}
 
 
 @pytest.mark.parametrize("op", [traffic.OP_STATUS, traffic.OP_TELEMETRY, traffic.OP_LOGIN])
 def test_a_routed_contact_is_direct_and_an_unrouted_one_floods(op: str) -> None:
+    assert traffic.classify_lane(op, DIRECT_ZERO_HOP) == traffic.LANE_DIRECT
     assert traffic.classify_lane(op, ROUTED) == traffic.LANE_DIRECT
     assert traffic.classify_lane(op, UNROUTED) == traffic.LANE_FLOOD
     assert traffic.classify_lane(op, {}) == traffic.LANE_FLOOD
@@ -140,6 +142,8 @@ def test_a_routed_contact_is_direct_and_an_unrouted_one_floods(op: str) -> None:
 def test_mesh_wide_operations_flood_whatever_the_route() -> None:
     assert traffic.classify_lane(traffic.OP_ADVERT, ROUTED) == traffic.LANE_FLOOD
     assert traffic.classify_lane(traffic.OP_PATH_DISCOVERY, ROUTED) == traffic.LANE_FLOOD
+    assert traffic.classify_lane(traffic.OP_CHANNEL_MESSAGE, ROUTED) == traffic.LANE_FLOOD
+    assert traffic.classify_lane(traffic.OP_CHANNEL_MESSAGE, None) == traffic.LANE_FLOOD
 
 
 def test_the_request_after_a_path_reset_floods() -> None:
@@ -149,19 +153,44 @@ def test_the_request_after_a_path_reset_floods() -> None:
     assert traffic.classify_lane(traffic.OP_STATUS, ROUTED) == traffic.LANE_DIRECT
 
 
-@pytest.mark.parametrize(
-    "op", [traffic.OP_MESSAGE, traffic.OP_CHANNEL_MESSAGE, traffic.OP_TRACE]
-)
-@pytest.mark.parametrize("contact", [ROUTED, UNROUTED, None])
-def test_user_messages_have_their_own_lane(op: str, contact: dict | None) -> None:
-    assert traffic.classify_lane(op, contact) == traffic.LANE_MESSAGES
+def test_routed_messages_use_messages_lane_and_unrouted_messages_flood() -> None:
+    assert traffic.classify_lane(traffic.OP_MESSAGE, DIRECT_ZERO_HOP) == traffic.LANE_MESSAGES
+    assert traffic.classify_lane(traffic.OP_MESSAGE, ROUTED) == traffic.LANE_MESSAGES
+    assert traffic.classify_lane(traffic.OP_MESSAGE, UNROUTED) == traffic.LANE_FLOOD
+    assert traffic.classify_lane(traffic.OP_MESSAGE, None) == traffic.LANE_FLOOD
+    assert traffic.classify_lane(traffic.OP_TRACE, ROUTED) == traffic.LANE_MESSAGES
+    assert traffic.classify_lane(traffic.OP_TRACE, None) == traffic.LANE_MESSAGES
+    assert traffic.classify_lane(traffic.OP_TRACE, UNROUTED) == traffic.LANE_FLOOD
+
+
+def test_zero_hop_contacts_pay_discounted_cost_outside_flood() -> None:
+    assert traffic.request_cost(traffic.LANE_MESSAGES, DIRECT_ZERO_HOP) == traffic.ZERO_HOP_COST
+    assert traffic.request_cost(traffic.LANE_DIRECT, DIRECT_ZERO_HOP) == traffic.ZERO_HOP_COST
+    assert traffic.request_cost(traffic.LANE_FLOOD, DIRECT_ZERO_HOP) == 1.0
+    assert traffic.request_cost(traffic.LANE_MESSAGES, ROUTED) == 1.0
+    assert traffic.request_cost(traffic.LANE_DIRECT, ROUTED) == 1.0
+
+
+def test_poll_interval_floor_scales_with_active_tracked_load() -> None:
+    repeaters = [
+        {"pubkey_prefix": f"{i:012x}", "telemetry_enabled": True, "neighbors_enabled": False}
+        for i in range(20)
+    ]
+    units = traffic.poll_units(repeaters)
+    assert units == 40
+    assert traffic.min_poll_interval(GOVERNED, units) == 1200
+    assert traffic.effective_poll_interval(GOVERNED, 300, units) == 1200
+    assert traffic.effective_poll_interval(GOVERNED, 7200, units) == 7200
+    assert traffic.effective_poll_interval(LEGACY, 300, units) == 300
+    # Small setups keep the 300 s minimum.
+    assert traffic.min_poll_interval(GOVERNED, 4) == 300
 
 
 def test_governed_lane_rates_are_flat_and_do_not_move() -> None:
     assert traffic.GOVERNED_LANES == {
-        traffic.LANE_FLOOD: (5, 20),
-        traffic.LANE_DIRECT: (20, 120),
-        traffic.LANE_MESSAGES: (10, 60),
+        traffic.LANE_FLOOD: (10, 30),
+        traffic.LANE_DIRECT: (30, 180),
+        traffic.LANE_MESSAGES: (30, 90),
     }
 
 
@@ -186,44 +215,57 @@ def test_legacy_pools_every_lane_into_one_bucket(clock) -> None:
 def test_governed_lanes_are_independent(clock) -> None:
     budget = traffic.MeshBudget(GOVERNED)
 
-    for _ in range(5):
+    for _ in range(10):
         assert budget.try_consume(traffic.LANE_FLOOD) is True
     assert budget.try_consume(traffic.LANE_FLOOD) is False
-    assert budget.next_eligible(traffic.LANE_FLOOD) == 180.0
+    assert budget.next_eligible(traffic.LANE_FLOOD) == 120.0
 
     assert budget.try_consume(traffic.LANE_DIRECT) is True
     assert budget.try_consume(traffic.LANE_MESSAGES) is True
     assert budget.next_eligible(traffic.LANE_DIRECT) == 0.0
 
-    clock.value += 180
+    clock.value += 120
     assert budget.try_consume(traffic.LANE_FLOOD) is True
+
+
+def test_scheduled_polls_leave_the_interactive_reserve_untouched(clock) -> None:
+    budget = traffic.MeshBudget(GOVERNED)
+    for _ in range(25):
+        assert budget.try_consume(traffic.LANE_DIRECT, scheduled=True) is True
+    # Scheduled polling stops at the 5-credit reserve; interactive calls still succeed.
+    assert budget.try_consume(traffic.LANE_DIRECT, scheduled=True) is False
+    assert budget.next_eligible(traffic.LANE_DIRECT, scheduled=True) == 20.0
+    assert budget.get_tokens() == 5
+    assert budget.next_eligible(traffic.LANE_DIRECT) == 0.0
+    assert budget.try_consume(traffic.LANE_DIRECT) is True
+    assert budget.get_tokens() == 4
 
 
 def test_governed_sensor_state_reports_direct_credits(clock) -> None:
     budget = traffic.MeshBudget(GOVERNED)
-    assert budget.get_tokens() == 20
+    assert budget.get_tokens() == 30
     assert budget.try_consume(traffic.LANE_DIRECT) is True
-    assert budget.get_tokens() == 19
+    assert budget.get_tokens() == 29
     assert budget.try_consume(traffic.LANE_FLOOD) is True
-    assert budget.get_tokens() == 19
+    assert budget.get_tokens() == 29
 
 
 def test_governed_attributes_expose_every_lane_rate(clock) -> None:
     budget = traffic.MeshBudget(GOVERNED)
-    for _ in range(5):
+    for _ in range(10):
         budget.try_consume(traffic.LANE_FLOOD)
 
     attributes = budget.attributes()
     assert attributes is not None
     assert attributes["policy"] == GOVERNED
-    assert attributes["flood_capacity"] == 5
-    assert attributes["flood_refill_per_hour"] == 20
+    assert attributes["flood_capacity"] == 10
+    assert attributes["flood_refill_per_hour"] == 30
     assert attributes["flood_credits"] == 0
     assert attributes["flood_next_eligible"].endswith("+00:00")
-    assert attributes["direct_credits"] == 20
+    assert attributes["direct_credits"] == 30
     assert attributes["direct_next_eligible"] is None
-    assert attributes["messages_capacity"] == 10
-    assert attributes["messages_refill_per_hour"] == 60
+    assert attributes["messages_capacity"] == 30
+    assert attributes["messages_refill_per_hour"] == 90
 
 
 def test_legacy_publishes_no_lane_attributes(clock) -> None:
@@ -232,13 +274,13 @@ def test_legacy_publishes_no_lane_attributes(clock) -> None:
 
 def test_governed_credits_survive_a_restart(clock) -> None:
     budget = traffic.MeshBudget(GOVERNED)
-    for _ in range(5):
+    for _ in range(10):
         budget.try_consume(traffic.LANE_FLOOD)
     stored = budget.snapshot()
-    assert stored["lanes"] == {"flood": 0, "direct": 20, "messages": 10}
+    assert stored["lanes"] == {"flood": 0, "direct": 30, "messages": 30}
 
     restored = traffic.MeshBudget(GOVERNED)
-    restored.restore({**stored, "at": stored["at"] - 390})  # two credits back
+    restored.restore({**stored, "at": stored["at"] - 260})  # two credits back (120 s each)
     assert restored.try_consume(traffic.LANE_FLOOD) is True
     assert restored.try_consume(traffic.LANE_FLOOD) is True
     assert restored.try_consume(traffic.LANE_FLOOD) is False
