@@ -571,7 +571,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                         return
 
                     try:
-                        coordinator.require_mesh_budget(classify_lane(OP_MESSAGE, contact))
+                        coordinator.require_mesh_budget(
+                            classify_lane(OP_MESSAGE, contact), contact
+                        )
                     except HomeAssistantError as ex:
                         _fire_send_failed(
                             hass,
@@ -1219,7 +1221,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                     (arg for arg in [*prepared_args, *prepared_kwargs.values()] if isinstance(arg, dict)), None
                 )
                 coordinator.require_mesh_budget(
-                    classify_lane(_COMMAND_OPS.get(command_name, OP_STATUS), target)
+                    classify_lane(_COMMAND_OPS.get(command_name, OP_STATUS), target),
+                    target,
                 )
                 async with api.mesh_lease():
                     result = await run(command_name, *prepared_args, **prepared_kwargs)
@@ -2060,7 +2063,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         tag = random.randint(0, 0xFFFFFFFF)
 
         out_path_len = contact.get("out_path_len", -1)
-        coordinator.require_mesh_budget(classify_lane(OP_TRACE, contact))
+        coordinator.require_mesh_budget(classify_lane(OP_TRACE, contact), contact)
         out_path_hash_mode = contact.get("out_path_hash_mode", 0)
         out_path_hex = contact.get("out_path", "") or ""
 

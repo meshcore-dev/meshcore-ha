@@ -85,3 +85,57 @@ async def test_user_flow_cannot_connect(
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_add_repeater_preserves_selection_on_failed_login(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+) -> None:
+    """A failed repeater login re-renders the form with the chosen repeater selected."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.meshcore.const import CONF_REPEATER_NAME, NodeType
+
+    contacts = [
+        {"public_key": "aa" * 32, "adv_name": "Alpha", "type": NodeType.REPEATER.value},
+        {"public_key": "bb" * 32, "adv_name": "Bravo", "type": NodeType.REPEATER.value},
+    ]
+    session = SimpleNamespace(
+        connected=True,
+        contact_by_prefix=lambda prefix: next(
+            (c for c in contacts if c["public_key"].startswith(prefix)), None
+        ),
+        login=AsyncMock(return_value=None),
+    )
+    coordinator = SimpleNamespace(
+        api=session,
+        get_all_contacts=lambda: contacts,
+        check_interactive_budget=lambda *_args, **_kwargs: 0.0,
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="flow_repeater",
+        data={CONF_CONNECTION_TYPE: CONNECTION_TYPE_TCP, "pubkey": "cc" * 32},
+        options={"traffic_policy": "governed"},
+    )
+    entry.add_to_hass(hass)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"action": "add_repeater"}
+    )
+    chosen = f"Bravo ({'bb' * 6})"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_REPEATER_NAME: chosen, "password": "wrong"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"]["base"].startswith("Failed to log in")
+    defaults = {
+        marker.schema: marker.default()
+        for marker in result["data_schema"].schema
+        if hasattr(marker, "default")
+    }
+    assert defaults[CONF_REPEATER_NAME] == chosen

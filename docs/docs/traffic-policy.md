@@ -52,47 +52,54 @@ A contact has a known route when its `out_path_len` is 0 or more. The value 0 me
 
 All tracked nodes share one budget. If a lane is empty, the integration defers the poll.
 
-| Lane | Burst capacity | Refill | One credit every | Carries |
-|---|---|---|---|---|
-| Flood | 5 | 20 / hour | 3 minutes | Requests to a node with no known route, the first poll after a route reset, route healing, `send_path_discovery`, adverts |
-| Direct | 20 | 120 / hour | 30 seconds | Status, telemetry, login, neighbor pages and firmware queries over a known route |
-| Messages | 10 | 60 / hour | 1 minute | `send_message`, `send_channel_message`, `trace` and the message commands of `execute_command`, on all routes |
+| Lane | Burst capacity | Refill | One credit every | Poll reserve | Carries |
+|---|---|---|---|---|---|
+| Flood | 10 | 30 / hour | 2 minutes | 2 | Requests to a node with no known route, the first poll after a route reset, route healing, `send_channel_message`, `send_path_discovery`, adverts |
+| Direct | 30 | 180 / hour | 20 seconds | 5 | Status, telemetry, login, neighbor pages and firmware queries over a known route |
+| Messages | 30 | 90 / hour | 40 seconds | 0 | `send_message`, `trace` and the message/CLI commands of `execute_command` over a known route |
 
 ```mermaid
 flowchart TB
     subgraph F["Flood lane"]
         direction TB
-        F1["capacity 5"]
-        F2["+1 credit / 3 min"]
+        F1["capacity 10 (2 reserved)"]
+        F2["+1 credit / 2 min"]
     end
     subgraph D["Direct lane"]
         direction TB
-        D1["capacity 20"]
-        D2["+1 credit / 30 s"]
+        D1["capacity 30 (5 reserved)"]
+        D2["+1 credit / 20 s"]
     end
     subgraph M["Messages lane"]
         direction TB
-        M1["capacity 10"]
-        M2["+1 credit / 1 min"]
+        M1["capacity 30"]
+        M2["+1 credit / 40 s"]
     end
     P["Automatic polls"] --> F
     P --> D
-    U["Your messages and traces"] --> M
+    U["Routed messages, CLI commands and traces"] --> M
+    B["Channel and unrouted messages"] --> F
 ```
 
-A lane never uses credit from a different lane. Thus a burst of flood polls cannot stop routed polls or your messages.
+A lane never uses credit from a different lane. Automatic polls also leave the **poll reserve** untouched (2 credits in Flood, 5 in Direct), so manual logins, status queries and channel messages still work when scheduled polling is busy.
+
+### Zero-hop discount and poll floor
+
+- **Zero-hop contacts (`out_path_len == 0`):** On the Direct and Messages lanes, a contact that the companion hears directly causes zero repeater retransmissions and costs **0.25 credits** instead of 1 credit. Flood operations always cost 1 credit.
+- **Dynamic minimum poll interval:** Under Governed, the minimum update interval scales with active tracked poll load (`max(300, poll_units * 30)` seconds, where status = 1 unit, telemetry = 1 unit, neighbors = 2 units) so large repeater lists automatically space out background polling.
 
 ### Metered requests
 
-Each request in this table uses one credit:
+Each request in this table uses one credit (or 0.25 credits on Direct/Messages when `out_path_len == 0`):
 
 | Request | Lane |
 |---|---|
 | Automatic status, telemetry and login of a tracked node | Flood or direct, from the route |
 | Each neighbor page of a repeater | Flood or direct, from the route |
 | Route healing (up to 3 path discoveries) | Flood, one credit for the full burst |
-| `send_message`, `send_channel_message`, `trace` | Messages |
-| **Add Repeater Station**: the login, then the firmware query (one credit each) | Flood or direct, from the route |
+| `send_channel_message` | Flood |
+| `send_message`, `trace` | Messages if the contact has a known route, else Flood |
+| **Add Repeater Station**: the login, then the firmware query | Flood or direct, from the route |
 | **Edit Repeater** save and the **Refresh firmware version** button: the login and the firmware query together | Flood or direct, from the route |
 | `execute_command`: mesh commands, for example `send_advert`, `send_msg` and `req_status` | Flood, messages, or from the route. See [CLI Command Reference: Traffic policy](cli-commands.md#traffic-policy). |
 
@@ -106,20 +113,19 @@ The integration never sends an automatic poll without credit. It **defers** the 
 Deferring status for myrepeater (flood lane empty, next at 2026-09-26T01:45:00+00:00)
 ```
 
-Example: seven polls must flood in the first 2 minutes, for example after you add seven nodes with no route. The flood lane gets credits at minute 3, 6 and 9.
+Example: ten polls must flood in the first minute, for example after you add ten nodes with no route. Eight use the flood burst down to the 2-credit poll reserve, and the flood lane gets new credits at minute 2 and 4.
 
 | Minute | What occurs | Flood credits after |
 |---|---|---|
-| 0 | Polls 1 to 5 use the burst | 0 |
-| 1 | Poll 6 finds no credit. The integration defers it to minute 3. | 0 |
-| 2 | Poll 7 finds no credit. The integration defers it to minute 3. | 0 |
-| 3 | One credit arrives. Poll 6 uses it. Poll 7 finds no credit, and the integration defers it to minute 6. | 0 |
-| 6 | One credit arrives. Poll 7 uses it. | 0 |
+| 0 | Polls 1 to 8 spend down to the 2-credit reserve | 2 |
+| 0.5 | Polls 9 and 10 see only the reserve. The integration defers both to minute 2. | 2 |
+| 2 | One credit arrives (total 3). Poll 9 uses it; Poll 10 defers to minute 4. | 2 |
+| 4 | One credit arrives (total 3). Poll 10 uses it. | 2 |
 
-The integration cannot defer a **service call**. If the lane is empty, the call fails. The error gives the time to the next credit: a maximum of 180 seconds (flood), 30 seconds (direct) or 60 seconds (messages).
+The integration cannot defer a **service call**. Service calls can use the reserve; if the lane is at 0, the call fails. The error gives the time to the next credit: a maximum of 120 seconds (flood), 20 seconds (direct) or 40 seconds (messages).
 
 ```
-Mesh traffic messages lane is empty; try again in 60 seconds
+Mesh traffic messages lane is empty; try again in 40 seconds
 ```
 
 ## When a node does not answer {#when-a-node-stops-answering}

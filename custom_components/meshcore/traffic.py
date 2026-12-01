@@ -23,17 +23,23 @@ rediscovers it at once rather than waiting out that backoff.
 
 from __future__ import annotations
 
+import math
 import random
 import time
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
 from .config import get_conf
 from .const import (
+    CONF_DEVICE_DISABLED,
+    CONF_REPEATER_NEIGHBORS_ENABLED,
+    CONF_REPEATER_TELEMETRY_ENABLED,
     CONF_TRAFFIC_POLICY,
     DEFAULT_TRAFFIC_POLICY,
     MAX_FAILURES_BEFORE_PATH_RESET,
     MAX_REPEATER_FAILURES_BEFORE_LOGIN,
+    MIN_UPDATE_INTERVAL,
     RATE_LIMITER_CAPACITY,
     RATE_LIMITER_REFILL_RATE_SECONDS,
     REPEATER_BACKOFF_BASE,
@@ -52,15 +58,32 @@ LANE_DIRECT: Final[Lane] = "direct"
 LANE_MESSAGES: Final[Lane] = "messages"
 
 # The governed budget, flat per radio and shared by every tracked node:
-# lane -> (burst capacity, credits refilled per hour). Flood is what actually
-# costs the mesh, so it is the scarce lane; a routed request reaches one node
-# over a known path and may run at volume; the user's own messages get a lane
-# of their own so automatic polling can never hold them up.
+# lane -> (burst capacity, credits refilled per hour). Flood carries everything
+# that rebroadcasts across the mesh (including channel messages and unrouted
+# sends); routed polling runs in direct; routed user messages and repeater CLI
+# commands get their own generous burst so manual admin is not throttled.
 GOVERNED_LANES: Final[dict[Lane, tuple[int, int]]] = {
-    LANE_FLOOD: (5, 20),
-    LANE_DIRECT: (20, 120),
-    LANE_MESSAGES: (10, 60),
+    LANE_FLOOD: (10, 30),
+    LANE_DIRECT: (30, 180),
+    LANE_MESSAGES: (30, 90),
 }
+
+# Credits scheduled background polling must leave untouched in each lane so
+# manual logins, status checks, and user sends always have headroom.
+GOVERNED_POLL_RESERVE: Final[dict[Lane, int]] = {
+    LANE_FLOOD: 2,
+    LANE_DIRECT: 5,
+    LANE_MESSAGES: 0,
+}
+
+# A zero-hop contact (out_path_len == 0) is heard directly by the companion and
+# triggers zero repeater retransmissions, so it pays a quarter credit.
+ZERO_HOP_COST: Final = 0.25
+
+# Target ceiling (credits/hour) for scheduled polling across all tracked nodes
+# on one hub, used to scale the minimum poll interval as tracked nodes grow.
+GOVERNED_POLL_BUDGET_PER_HOUR: Final = 120
+NEIGHBOURS_POLL_WEIGHT: Final = 2
 
 OP_STATUS: Final = "status"
 OP_TELEMETRY: Final = "telemetry"
@@ -73,10 +96,10 @@ OP_TRACE: Final = "trace"
 OP_ADVERT: Final = "advert"
 OP_PATH_DISCOVERY: Final = "path_discovery"
 
-# Operations the user drives directly, whatever route they take.
-MESSAGE_OPS: Final = frozenset({OP_MESSAGE, OP_CHANNEL_MESSAGE, OP_TRACE})
+# User-driven unicast/source-routed operations; unrouted targets still flood.
+MESSAGE_OPS: Final = frozenset({OP_MESSAGE, OP_TRACE})
 # Operations that reach the whole mesh however much it knows about the target.
-FLOOD_OPS: Final = frozenset({OP_ADVERT, OP_PATH_DISCOVERY})
+FLOOD_OPS: Final = frozenset({OP_ADVERT, OP_PATH_DISCOVERY, OP_CHANNEL_MESSAGE})
 
 NODE_REPEATER: Final = "repeater"
 NODE_CLIENT: Final = "client"
@@ -105,19 +128,79 @@ def iso_timestamp(epoch_seconds: float) -> str:
 def classify_lane(op: str, contact: Any = None, *, path_reset: bool = False) -> Lane:
     """Return the lane an operation spends from.
 
-    The user's own messages have a lane of their own whatever route they take.
-    Everything else is direct only when the mesh already knows a route to the
-    contact: an operation that reaches the whole mesh, a contact with no path,
-    and the first request after a path reset all flood.
+    Operations that broadcast across the mesh (adverts, path discovery, channel
+    messages, and sends to contacts with no known path) spend from ``flood``.
+    Routed user messages, repeater CLI commands, and explicit traces spend from
+    ``messages``. Routed status/telemetry/login/neighbour queries use ``direct``.
     """
-    if op in MESSAGE_OPS:
-        return LANE_MESSAGES
     if op in FLOOD_OPS or path_reset:
         return LANE_FLOOD
-    out_path_len = contact.get("out_path_len") if contact else None
+    out_path_len = contact.get("out_path_len") if isinstance(contact, Mapping) else None
+    if op == OP_TRACE:
+        if contact is not None and (out_path_len is None or out_path_len < 0):
+            return LANE_FLOOD
+        return LANE_MESSAGES
     if out_path_len is None or out_path_len < 0:
         return LANE_FLOOD
+    if op in MESSAGE_OPS:
+        return LANE_MESSAGES
     return LANE_DIRECT
+
+
+def request_cost(lane: Lane, contact: Any = None) -> float:
+    """Return the credit cost for a send on ``lane`` to ``contact``.
+
+    Floods always pay a full credit. Zero-hop direct neighbours (``out_path_len == 0``)
+    cause no repeater retransmissions on ``direct`` or ``messages`` and pay
+    ``ZERO_HOP_COST``.
+    """
+    if lane == LANE_FLOOD:
+        return 1.0
+    if isinstance(contact, Mapping) and contact.get("out_path_len") == 0:
+        return ZERO_HOP_COST
+    return 1.0
+
+
+def poll_units(
+    repeaters: Iterable[Mapping[str, Any]] = (),
+    clients: Iterable[Mapping[str, Any]] = (),
+    auto_disabled: Iterable[str] = (),
+) -> int:
+    """Count per-cycle poll requests across active tracked repeaters and clients."""
+    disabled_prefixes = set(auto_disabled)
+    units = 0
+    for repeater in repeaters:
+        if repeater.get(CONF_DEVICE_DISABLED, False):
+            continue
+        if repeater.get("pubkey_prefix", "") in disabled_prefixes:
+            continue
+        units += 1
+        if repeater.get(CONF_REPEATER_TELEMETRY_ENABLED, False):
+            units += 1
+        if repeater.get(CONF_REPEATER_NEIGHBORS_ENABLED, False):
+            units += NEIGHBOURS_POLL_WEIGHT
+    for client in clients:
+        if client.get(CONF_DEVICE_DISABLED, False):
+            continue
+        if client.get("pubkey_prefix", "") in disabled_prefixes:
+            continue
+        units += 1
+    return units
+
+
+def min_poll_interval(policy: TrafficPolicy, units: int) -> int:
+    """Return the minimum poll interval (seconds) for ``units`` active poll units."""
+    if policy != POLICY_GOVERNED or units <= 0:
+        return MIN_UPDATE_INTERVAL
+    seconds_per_unit = SECONDS_PER_HOUR // GOVERNED_POLL_BUDGET_PER_HOUR
+    return max(MIN_UPDATE_INTERVAL, units * seconds_per_unit)
+
+
+def effective_poll_interval(policy: TrafficPolicy, configured: int, units: int) -> int:
+    """Clamp ``configured`` up to the policy's minimum poll interval."""
+    if policy != POLICY_GOVERNED:
+        return configured
+    return max(configured, min_poll_interval(policy, units))
 
 
 def backoff_delay(
@@ -231,19 +314,28 @@ class MeshBudget:
         """Return the credits the rate-limiter sensor reports as its state."""
         return self._bucket(LANE_DIRECT).get_tokens()
 
-    def try_consume(self, lane: Lane = LANE_DIRECT) -> bool:
-        """Spend one credit in a lane; False means the send must not happen."""
-        return self._bucket(lane).try_consume(1)
+    def try_consume(
+        self, lane: Lane = LANE_DIRECT, cost: float = 1.0, *, scheduled: bool = False
+    ) -> bool:
+        """Spend ``cost`` credits in a lane; False means the send must not happen."""
+        if self._policy != POLICY_GOVERNED:
+            return self._legacy_bucket.try_consume(1)
+        reserve = GOVERNED_POLL_RESERVE[lane] if scheduled else 0.0
+        return self._lanes[lane].try_consume(cost, reserve=reserve)
 
-    def next_eligible(self, lane: Lane = LANE_DIRECT) -> float:
-        """Return the seconds until this lane can pay for one more request."""
+    def next_eligible(
+        self, lane: Lane = LANE_DIRECT, cost: float = 1.0, *, scheduled: bool = False
+    ) -> float:
+        """Return the seconds until this lane can pay ``cost`` credits."""
         bucket = self._bucket(lane)
         tokens = bucket.get_tokens()
         if self._policy != POLICY_GOVERNED:
             return max(0.0, (1 - tokens) * bucket.refill_rate)
-        if tokens:
+        needed = cost + (GOVERNED_POLL_RESERVE[lane] if scheduled else 0.0)
+        if bucket.tokens >= needed - 1e-9:
             return 0.0
-        return max(0.0, bucket.refill_rate - (bucket.now() - bucket.last_refill))
+        ticks = max(1, math.ceil(needed - bucket.tokens - 1e-9))
+        return max(0.0, ticks * bucket.refill_rate - (bucket.now() - bucket.last_refill))
 
     def attributes(self) -> dict[str, Any] | None:
         """Return the per-lane rates for the sensor; legacy has no lanes."""
@@ -263,9 +355,15 @@ class MeshBudget:
         """Return the lane credits and the wall-clock second they were counted."""
         if self._policy != POLICY_GOVERNED:
             return {}
+        lanes: dict[str, int | float] = {}
+        for lane, bucket in self._lanes.items():
+            bucket.get_tokens()
+            lanes[lane] = (
+                int(bucket.tokens) if bucket.tokens.is_integer() else round(bucket.tokens, 4)
+            )
         return {
             "at": time.time(),
-            "lanes": {lane: bucket.get_tokens() for lane, bucket in self._lanes.items()},
+            "lanes": lanes,
         }
 
     def restore(self, stored: dict[str, Any] | None) -> None:
@@ -278,6 +376,7 @@ class MeshBudget:
             if bucket is None:
                 continue
             bucket.tokens = min(
-                bucket.capacity, int(credits) + int(elapsed / bucket.refill_rate)
+                float(bucket.capacity),
+                round(float(credits) + int(elapsed / bucket.refill_rate), 6),
             )
             bucket.last_refill = bucket.now()

@@ -78,10 +78,11 @@ Under the Governed traffic policy, these commands take one credit from a lane be
 
 | Command | Lane |
 |---|---|
-| `send_advert`, `share_contact`, `send_path_discovery`, `send_path_discovery_sync`, `send_node_discover_req`, `send_control_data` | Flood |
-| `send_msg`, `send_cmd`, `send_msg_with_retry`, `send_chan_msg`, `send_trace` | Messages |
-| `send_login`, `send_login_sync`, `send_logout`, `send_statusreq`, `send_telemetry_req`, `send_binary_req`, `send_anon_req`, `fetch_all_neighbours` | Direct if the contact has a known route, else Flood |
-| `req_status`, `req_telemetry`, `req_acl`, the `req_*_async` commands and every other command whose name ends in `_sync` | Direct if the contact has a known route, else Flood |
+| `send_advert`, `share_contact`, `send_chan_msg`, `send_path_discovery`, `send_path_discovery_sync`, `send_node_discover_req`, `send_control_data` | Flood |
+| `send_msg`, `send_cmd`, `send_msg_with_retry` | Messages if the contact has a known route (0.25 credits at 0 hops), else Flood |
+| `send_trace` | Messages |
+| `send_login`, `send_login_sync`, `send_logout`, `send_statusreq`, `send_telemetry_req`, `send_binary_req`, `send_anon_req`, `fetch_all_neighbours` | Direct if the contact has a known route (0.25 credits at 0 hops), else Flood |
+| `req_status`, `req_telemetry`, `req_acl`, the `req_*_async` commands and every other command whose name ends in `_sync` | Direct if the contact has a known route (0.25 credits at 0 hops), else Flood |
 
 These commands also wait for the single request slot of the companion if another mesh request is in progress.
 

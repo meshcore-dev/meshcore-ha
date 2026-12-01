@@ -116,11 +116,17 @@ async def test_mesh_commands_metered(hass, services, command, routed):
     result = await _call(hass, "execute_command", {"command": f"{command}({argument!r})"}, True)
     assert result == {"event": EventType.OK.value, "command": command}
     assert services.radio.calls[-1] == services.radio.key(command, contact)
-    messages = {"send_msg", "send_cmd", "send_msg_with_retry", "send_chan_msg", "send_trace"}
-    floods = {"send_advert", "share_contact", "send_path_discovery", "send_path_discovery_sync",
-              "send_node_discover_req", "send_control_data"}
-    lane = "messages" if command in messages else "flood" if command in floods or not routed else "direct"
-    services.coordinator.require_mesh_budget.assert_called_once_with(lane)
+    messages = {"send_msg", "send_cmd", "send_msg_with_retry", "send_trace"}
+    floods = {"send_advert", "share_contact", "send_chan_msg", "send_path_discovery",
+              "send_path_discovery_sync", "send_node_discover_req", "send_control_data"}
+    lane = (
+        "flood"
+        if command in floods or not routed
+        else "messages"
+        if command in messages
+        else "direct"
+    )
+    services.coordinator.require_mesh_budget.assert_called_once_with(lane, contact)
 
 
 async def test_legacy_and_local_commands_unmetered(hass, services):
