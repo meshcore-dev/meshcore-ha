@@ -237,10 +237,15 @@ async def handle_channel_message(event, coordinator) -> None:
         # In adaptive mode, start background collection for late-arriving
         # repeater RX_LOGs (progressive delivery updates).
         if adaptive and hash_key is not None:
-            hass.async_create_task(
+            # A background task on the config entry: nothing awaits the result,
+            # so it must not hold up Home Assistant startup, and it is
+            # cancelled when the entry unloads.
+            coordinator.config_entry.async_create_background_task(
+                hass,
                 _collect_incoming_rx_logs(
                     hass, coordinator, hash_key, event_data
-                )
+                ),
+                "meshcore_incoming_rx_logs",
             )
 
         _LOGGER.debug(
