@@ -1517,7 +1517,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self.logger.warning(f"Exception fetching neighbors for {repeater_name}: {ex}")
 
     def _remove_neighbor_entities(self, entity_registry, unique_id_prefix: str) -> list[str]:
-        """Remove every neighbour entity under a unique_id prefix; return their ids."""
+        """Remove every neighbour entity under a unique_id prefix; return their ids.
+
+        Their long-term statistics go too. Home Assistant keeps the statistics
+        of a removed entity until someone clears them, so each removed
+        neighbour would otherwise leave two orphaned statistics behind.
+        """
         removed = [
             entity.entity_id
             for entity in list(entity_registry.entities.values())
@@ -1526,6 +1531,11 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         ]
         for entity_id in removed:
             entity_registry.async_remove(entity_id)
+        if removed and "recorder" in self.hass.config.components:
+            # Imported here because it is needed only when entities are removed.
+            from homeassistant.components.recorder import get_instance
+
+            get_instance(self.hass).async_clear_statistics(removed)
         return removed
 
     def _persistable_neighbors(self) -> dict:

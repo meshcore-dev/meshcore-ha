@@ -64,6 +64,8 @@ Two options in **Global Settings** remove old neighbors from all tracked repeate
 
 When the option is on, the integration does a check one time each day. It removes the sensors and saved data of each neighbor that the repeater last heard more than the threshold ago. Use this option if your repeater devices show many unavailable neighbor sensors.
 
+When the integration removes the sensors of a neighbor, it also clears their long-term statistics. If the repeater hears the neighbor again later, the sensors come back with a new, empty history.
+
 ## Related pages
 
 - [Remote Node Tracking](remote-device-tracking.md): add a repeater and set its poll interval.
