@@ -7,6 +7,6 @@ pytest-homeassistant-custom-component==0.13.372
 home-assistant-frontend
 meshcore>=2.3.22
 pycryptodome>=4.6.0
-cachetools>=8.0.4
+cachetools>=8.0.5
 paho-mqtt>=2.1.0
 pynacl>=1.6.2
