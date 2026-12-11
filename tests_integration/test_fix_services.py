@@ -153,6 +153,7 @@ async def test_contact_helpers_refuse_ambiguous_entry(hass, services, service):
 @pytest.mark.parametrize("prefix_len", [2, 6, 12, 20, 64])
 async def test_remove_discovered_resolves_entity_and_tracking(hass, services, prefix_len):
     key = "ab" * 32
+    services.api.contacts_reported_at = 1.0  # the node's contact list was read
     services.coordinator._discovered_contacts[key] = {"public_key": key}
     services.coordinator.tracked_diagnostic_binary_contacts.add(key)
     entity = _helper(hass, services.entry, f"contact_{key[:12]}", "off", domain="binary_sensor")
@@ -168,6 +169,7 @@ async def test_clear_preserves_added_and_sweeps_orphans(hass, services, empty, t
     added, discovered, orphan = (pair * 32 for pair in ("aa", "bb", "cc"))
     contact = {"public_key": added, "added_to_node": True}
     services.coordinator._contacts[added[:12]] = contact
+    services.api.contacts_reported_at = 1.0  # the node's contact list was read
     if not empty:
         services.coordinator._discovered_contacts.update({added: contact, discovered: {"public_key": discovered}})
     services.coordinator.tracked_diagnostic_binary_contacts.update({added, discovered})

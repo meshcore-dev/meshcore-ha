@@ -53,7 +53,7 @@ In **Disabled** mode, a contact that another app adds gets its entity at the nex
 4. Set **Maximum Discovered Contacts** (default 100, range 1 to 10,000).
 5. Select **Submit**.
 
-The list is first in, first out. A contact that advertises again moves to the end of the list, so active contacts stay. The integration removes the entity of an evicted contact.
+The list is first in, first out. A contact that advertises again moves to the end of the list, so active contacts stay. The integration removes the entity of an evicted contact, unless the contact is on the companion.
 
 When the entry starts, the integration trims the list to the limit but does not remove the entities of the trimmed contacts. These entities become unavailable. To remove them, run [Cleanup Unavailable Contacts](#cleanup-unavailable-contacts).
 
@@ -189,7 +189,9 @@ data:
   pubkey_prefix: def456abc012
 ```
 
-The prefix must match one discovered contact. The service removes the contact and its entity. A later advert from the node creates them again. If you do not give `pubkey_prefix`, the service uses the contact selected in the discovered dropdown.
+The prefix must match one discovered contact. The service removes the contact and its entity. It also removes the node's telemetry sensors and GPS tracker, unless a repeater or client tracking subscription keeps them. A later advert from the node creates them again. If you do not give `pubkey_prefix`, the service uses the contact selected in the discovered dropdown.
+
+If the contact is also on the companion, the service removes only the old discovered record. The contact keeps its entities. Right after a start, the integration does not yet know which contacts are on the companion. Until it has read the companion's contact list, every removal keeps the entities. As soon as the list is read, the integration removes them, unless the contact is on the companion or the node was heard again. This happens even when the automatic cleanup is turned off. If an unavailable contact sensor is still left, run `meshcore.cleanup_unavailable_contacts`.
 
 ### Get Discovered Contact
 
