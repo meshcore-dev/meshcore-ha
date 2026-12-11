@@ -1675,7 +1675,6 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             return
         full_pubkey = matches[0]
         pubkey_prefix = full_pubkey[:12]
-        coordinator.tracked_diagnostic_binary_contacts.discard(full_pubkey)
 
         # Remove from discovered contacts
         contact_name = coordinator._discovered_contacts[full_pubkey].get("adv_name", "Unknown")
@@ -1687,23 +1686,21 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         # Mark contact as dirty so binary sensors update
         coordinator.mark_contact_dirty(pubkey_prefix)
 
-        coordinator._publish_contacts()
+        # A contact on the node keeps its entities: it shares the contact
+        # sensor's unique_id with its discovered record, so only the stale
+        # record goes; before the node's contact list has been read, any
+        # contact may be on the node, so the removal of its entities waits for
+        # the first refresh that has the list. Otherwise the coordinator
+        # removes the contact sensor
+        # and, unless a tracking subscription owns them, the node's telemetry
+        # and GPS-tracker entities. In data-only/off modes there is no contact
+        # sensor and that part is a no-op.
+        if coordinator.may_remove_discovered_entities(full_pubkey):
+            coordinator._remove_discovered_contact_entities(full_pubkey)
+        else:
+            coordinator.defer_discovered_teardown(full_pubkey)
 
-        # Remove the binary sensor entity for this contact. Removal runs
-        # unconditionally: in data-only/off modes discovered contacts have no
-        # entity, so async_get_entity_id returns None and this is a no-op (and
-        # also clears any entity orphaned by a prior mode switch).
-        # Post-PR-#236 contact unique_ids are scoped by entry_id; the migration
-        # at __init__.py:_migrate_unique_ids_scope_contact_diagnostics guarantees
-        # every existing entity uses this format.
-        entity_registry = er.async_get(hass)
-        unique_id = f"{coordinator.config_entry.entry_id}_contact_{pubkey_prefix}"
-        entity_id = entity_registry.async_get_entity_id(
-            "binary_sensor", DOMAIN, unique_id
-        )
-        if entity_id:
-            _LOGGER.info(f"Removing binary sensor entity: {entity_id}")
-            entity_registry.async_remove(entity_id)
+        coordinator._publish_contacts()
 
     # Register the contact management services. Both run add_contact /
     # remove_contact on the radio, so they are admin services like the
@@ -1809,12 +1806,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             # returns None and the removal is a no-op; the dict clear below is
             # the whole operation. Running it in every mode also clears any
             # entity orphaned by a prior mode switch.
-            added_keys = {
-                contact["public_key"] for contact in coordinator.get_all_contacts()
-                if contact.get("added_to_node") and contact.get("public_key")
-            }
+            # Before the node's contact list is read, every contact may be on
+            # the node: drop the records, keep the entities.
             for public_key in list(coordinator._discovered_contacts.keys()):
-                if public_key in added_keys:
+                if not coordinator.may_remove_discovered_entities(public_key):
+                    coordinator.defer_discovered_teardown(public_key)
                     continue
                 pubkey_prefix = public_key[:12]
                 coordinator.tracked_diagnostic_binary_contacts.discard(public_key)
