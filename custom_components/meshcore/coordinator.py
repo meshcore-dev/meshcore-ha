@@ -418,6 +418,19 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
 
         return list(contacts_dict.values())
 
+    def forget_contact_sensor(self, pubkey_prefix: str) -> None:
+        """Stop tracking the contact sensor of a prefix whose entity was removed.
+
+        Sensor creation skips a key still tracked, so without this a node
+        heard again after its sensor was swept gets no sensor until a reload.
+        """
+        prefix = pubkey_prefix.lower()
+        for public_key in [
+            key for key in self.tracked_diagnostic_binary_contacts
+            if key[:12].lower() == prefix
+        ]:
+            self.tracked_diagnostic_binary_contacts.discard(public_key)
+
     def _remove_contact_entity(self, entity_registry, pubkey_prefix: str) -> str | None:
         """Remove one contact's diagnostic binary_sensor; return its entity id.
 
@@ -785,6 +798,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             if suffix in live_pubkey_prefixes:
                 continue
             entity_registry.async_remove(entity.entity_id)
+            self.forget_contact_sensor(suffix)
             orphan_count += 1
             if orphan_count % batch_size == 0:
                 await asyncio.sleep(0)

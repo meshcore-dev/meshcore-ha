@@ -1759,6 +1759,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 _LOGGER.info(f"Removing unavailable entity: {entity.entity_id}")
                 entity_registry.async_remove(entity.entity_id)
                 removed_count += 1
+                owner = hass.data.get(DOMAIN, {}).get(entity.config_entry_id)
+                if hasattr(owner, "forget_contact_sensor"):
+                    owner.forget_contact_sensor(entity.unique_id.rsplit("_", 1)[-1])
 
         _LOGGER.info(f"Removed {removed_count} unavailable MeshCore contact sensors")
 
