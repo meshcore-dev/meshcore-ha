@@ -393,7 +393,9 @@ REPEATER_SENSORS = [
     ),
     SensorEntityDescription(
         key="full_evts",
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        # Not a counter: since firmware 1.6.1 this is a latching error-flag bitmask (1 = no free
+        # packet buffer, 2 = CAD timeout, 4 = start-RX timeout) that only a reboot clears. A
+        # total_increasing class would record every clear as a long-term-statistics meter reset.
         icon="mdi:alert-circle",
     ),
     SensorEntityDescription(
