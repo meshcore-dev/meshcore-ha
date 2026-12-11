@@ -717,6 +717,15 @@
     },
     "send_message_target_required": {
       "message": "send_message needs a recipient: give either node_id or pubkey_prefix"
+    },
+    "discovered_contact_not_found": {
+      "message": "No discovered contact has a public key starting with {prefix}"
+    },
+    "discovered_contact_ambiguous": {
+      "message": "{count} discovered contacts have a public key starting with {prefix}. Give a longer pubkey_prefix."
+    },
+    "discovered_contact_not_selected": {
+      "message": "No discovered contact is selected. Choose one in the discovered contact select, or give pubkey_prefix."
     }
   },
   "selector": {
