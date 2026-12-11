@@ -650,7 +650,7 @@
         "name": "Received Direct Messages"
       },
       "full_evts": {
-        "name": "Full Events"
+        "name": "Error Flags"
       },
       "direct_dups": {
         "name": "Direct Duplicates"
