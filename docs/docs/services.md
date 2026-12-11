@@ -23,13 +23,13 @@ The integration registers 15 services in the `meshcore` domain. For event fields
 | [`trace`](#trace) | Trace the route to a contact | Only | No | Messages |
 | [`add_selected_contact`](#contact-services) | Add the selected discovered contact to the companion | None | Yes | Not metered |
 | [`remove_selected_contact`](#contact-services) | Remove the selected contact from the companion | None | Yes | Not metered |
-| [`remove_discovered_contact`](#contact-services) | Remove one discovered contact from Home Assistant | None | No | Not metered |
-| [`cleanup_unavailable_contacts`](#contact-services) | Remove unavailable contact sensors | None | No | Not metered |
-| [`clear_discovered_contacts`](#contact-services) | Remove discovered contacts from Home Assistant | None | No | Not metered |
+| [`remove_discovered_contact`](#contact-services) | Remove one discovered contact from Home Assistant | None | Yes | Not metered |
+| [`cleanup_unavailable_contacts`](#contact-services) | Remove unavailable contact sensors | None | Yes | Not metered |
+| [`clear_discovered_contacts`](#contact-services) | Remove discovered contacts from Home Assistant | None | Yes | Not metered |
 
 Response: **Optional** means that the caller can request a response with `response_variable` or **Return response**. **Only** means that a call without `response_variable` fails.
 
-Admin only: Home Assistant refuses a call from a user who is not an administrator, with the error `Unauthorized`. Home Assistant permits a call with no user, for example from an automation.
+Admin only: Home Assistant refuses a call from a user who is not an administrator, with the error `Unauthorized`. Home Assistant permits a call with no user, for example from an automation. A script that a user starts, for example from a dashboard button, runs as that user: if the user is not an administrator, an admin-only service in the script is refused.
 
 ## Select the entry
 
