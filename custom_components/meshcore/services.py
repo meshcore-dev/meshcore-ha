@@ -1691,10 +1691,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         # record goes; before the node's contact list has been read, any
         # contact may be on the node, so the removal of its entities waits for
         # the first refresh that has the list. Otherwise the coordinator
-        # removes the contact sensor
-        # and, unless a tracking subscription owns them, the node's telemetry
-        # and GPS-tracker entities. In data-only/off modes there is no contact
-        # sensor and that part is a no-op.
+        # removes the contact sensor and, unless a tracking subscription owns
+        # them, the node's telemetry and GPS-tracker entities. In data-only/off
+        # modes there is no contact sensor and that part is a no-op.
         if coordinator.may_remove_discovered_entities(full_pubkey):
             coordinator._remove_discovered_contact_entities(full_pubkey)
         else:
