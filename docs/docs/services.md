@@ -371,12 +371,12 @@ These services manage contacts. See [Contact Management](contacts.md).
 |---|---|---|
 | `add_selected_contact` | `entry_id` | Adds the contact in the discovered contact select to the companion |
 | `remove_selected_contact` | `entry_id` | Removes the contact in the added contact select from the companion |
-| [`remove_discovered_contact`](contacts.md#remove-discovered-contact) | `pubkey_prefix` (optional), `entry_id` | Removes one discovered contact and its entity from Home Assistant. The prefix must match one contact. Without `pubkey_prefix`, it uses the discovered contact select. |
+| [`remove_discovered_contact`](contacts.md#remove-discovered-contact) | `pubkey_prefix` (optional), `entry_id` | Removes one discovered contact and its entities from Home Assistant. The prefix must match one contact. Without `pubkey_prefix`, it uses the discovered contact select. A contact on the companion keeps its entities. |
 | [`cleanup_unavailable_contacts`](contacts.md#cleanup-unavailable-contacts) | `entry_id` | Removes the contact binary sensors that are `unavailable` |
 | [`clear_discovered_contacts`](contacts.md#clearing-discovered-contacts) | `days_threshold` (1 to 365, optional), `entry_id` | Removes discovered contacts from Home Assistant |
 
 - With more than one entry, `add_selected_contact` and `remove_selected_contact` require `entry_id`. They use the select entity and the companion of that entry.
-- `clear_discovered_contacts` without `days_threshold` removes all discovered contacts. It keeps the entities of the contacts on the companion. With `days_threshold`, the service removes contacts whose `lastmod` is older than the threshold or missing. It keeps the contacts that Home Assistant added to the companion.
+- `clear_discovered_contacts` without `days_threshold` removes all discovered contacts. It keeps the entities of the contacts on the companion. With `days_threshold`, the service removes contacts whose `lastmod` is older than the threshold or missing. It keeps the contacts that are on the companion.
 
 ## Problems and solutions
 
