@@ -268,10 +268,14 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         self._deferred_nodes: dict[tuple[str, str], dict[str, Any]] = {}
         self._last_defer_log: dict[tuple[str, str], float] = {}
         self._path_reset_pending: set[str] = set()
+        # One Store object for the entry's life: a save queued on a replaced
+        # object would still fire after unload and could recreate the file
+        # after the entry's removal deleted it.
+        self._traffic_store_handle: Store[dict[str, Any]] | None = None
+        self._traffic_save_pending = False
+        self._traffic_switch_save: asyncio.Task | None = None
         self._traffic_store: Store[dict[str, Any]] | None = (
-            Store(hass, 1, f"{DOMAIN}.traffic_{config_entry.entry_id}")
-            if self._traffic_policy == POLICY_GOVERNED
-            else None
+            self._governed_traffic_store(self._traffic_policy)
         )
 
         self.tracked_contacts = set()
@@ -931,7 +935,15 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
     def _save_traffic_state(self) -> None:
         """Queue a debounced save of the node schedules; legacy keeps none."""
         if self._traffic_store is not None:
-            self._traffic_store.async_delay_save(self._traffic_snapshot, TRAFFIC_SAVE_DELAY)
+            self._traffic_save_pending = True
+            self._traffic_store.async_delay_save(
+                self._traffic_snapshot_for_delayed_save, TRAFFIC_SAVE_DELAY
+            )
+
+    def _traffic_snapshot_for_delayed_save(self) -> dict[str, Any]:
+        """The queued write's data; once it runs, unload has nothing to flush."""
+        self._traffic_save_pending = False
+        return self._traffic_snapshot()
 
     async def async_load_traffic_state(self) -> None:
         """Restore the node schedules saved before the last restart."""
@@ -994,6 +1006,25 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 await self._neighbor_store.async_save(self._persistable_neighbors())
             except Exception as ex:
                 _LOGGER.error("Error saving neighbor data: %s", ex)
+        # Saving now also cancels the queued write, which would otherwise fire
+        # after an entry's removal and recreate the store it deleted. A switch
+        # to Legacy already wrote and cleared it; wait for that write here.
+        if self._traffic_switch_save is not None:
+            switch_save, self._traffic_switch_save = self._traffic_switch_save, None
+            try:
+                await switch_save
+            except Exception as ex:
+                _LOGGER.error("Error saving node schedules: %s", ex)
+        if (
+            self._traffic_save_pending
+            and self._traffic_policy == POLICY_GOVERNED
+            and self._traffic_store_handle is not None
+        ):
+            self._traffic_save_pending = False
+            try:
+                await self._traffic_store_handle.async_save(self._traffic_snapshot())
+            except Exception as ex:
+                _LOGGER.error("Error saving node schedules: %s", ex)
 
     async def async_shutdown(self) -> None:
         """Stop scheduled refreshes, node tasks and the entry's own listeners."""
@@ -1210,14 +1241,31 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         """Switch the live traffic policy, keeping the node schedules in place."""
         if policy == self._traffic_policy:
             return
+        if self._traffic_save_pending and policy != POLICY_GOVERNED:
+            # Write the Governed state now, while the snapshot still holds the
+            # Governed budget. Saving also cancels the queued write, which
+            # would otherwise store the Legacy budget in the Governed file.
+            self._traffic_save_pending = False
+            self._traffic_switch_save = self.hass.async_create_task(
+                self._traffic_store_handle.async_save(self._traffic_snapshot()),
+                "meshcore traffic store save on policy switch",
+            )
         self._traffic_policy = policy
         self._rate_limiter = MeshBudget(policy)
-        self._traffic_store = (
-            Store(self.hass, 1, f"{DOMAIN}.traffic_{self.config_entry.entry_id}")
-            if policy == POLICY_GOVERNED
-            else None
-        )
+        self._traffic_store = self._governed_traffic_store(policy)
         self._save_traffic_state()
+
+    def _governed_traffic_store(
+        self, policy: TrafficPolicy
+    ) -> Store[dict[str, Any]] | None:
+        """The entry's traffic store under Governed, created once; None otherwise."""
+        if policy != POLICY_GOVERNED:
+            return None
+        if self._traffic_store_handle is None:
+            self._traffic_store_handle = Store(
+                self.hass, 1, f"{DOMAIN}.traffic_{self.config_entry.entry_id}"
+            )
+        return self._traffic_store_handle
 
     def update_telemetry_settings(self, config_entry: ConfigEntry) -> None:
         """Re-read the entry's settings into the live coordinator."""
