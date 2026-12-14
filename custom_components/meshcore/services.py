@@ -1646,33 +1646,37 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             select_entity_id = registry.async_get_entity_id(
                 "select", DOMAIN, f"{entry_id}_discovered_contact_select"
             )
-
-            if not select_entity_id:
-                _LOGGER.error("Discovered contact select entity not found and no pubkey_prefix provided")
-                return
-
-            select_entity = hass.states.get(select_entity_id)
-            if not select_entity:
-                _LOGGER.error(f"Could not get state for {select_entity_id}")
-                return
-
-            selected_option = select_entity.state
-            if not selected_option or selected_option in [SELECT_NO_CONTACTS, SELECT_NO_DISCOVERED]:
-                _LOGGER.error("No contact selected")
-                return
-
-            pubkey_prefix = extract_pubkey_from_selection(selected_option)
+            select_entity = hass.states.get(select_entity_id) if select_entity_id else None
+            selected_option = select_entity.state if select_entity else None
+            if selected_option in (SELECT_NO_CONTACTS, SELECT_NO_DISCOVERED):
+                selected_option = None
+            pubkey_prefix = (
+                extract_pubkey_from_selection(selected_option) if selected_option else None
+            )
             if not pubkey_prefix:
-                _LOGGER.error(f"Could not parse pubkey from selection: {selected_option}")
-                return
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="discovered_contact_not_selected",
+                )
 
         matches = [
             key for key in coordinator._discovered_contacts
             if key.startswith(pubkey_prefix)
         ]
-        if len(matches) != 1:
-            _LOGGER.error("Discovered contact prefix must identify one contact: %s", pubkey_prefix)
-            return
+        if not matches:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="discovered_contact_not_found",
+                translation_placeholders={"prefix": pubkey_prefix},
+            )
+        if len(matches) > 1:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="discovered_contact_ambiguous",
+                translation_placeholders={
+                    "prefix": pubkey_prefix, "count": str(len(matches)),
+                },
+            )
         full_pubkey = matches[0]
         pubkey_prefix = full_pubkey[:12]
         coordinator.tracked_diagnostic_binary_contacts.discard(full_pubkey)

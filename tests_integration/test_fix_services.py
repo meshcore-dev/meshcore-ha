@@ -253,7 +253,8 @@ async def test_contact_helper_uses_resolved_entry(hass, services, service, helpe
 async def test_discovered_ambiguous_prefix_does_not_remove(hass, services):
     keys = ["ab" * 32, "ab" + "cd" * 31]
     services.coordinator._discovered_contacts.update({key: {"public_key": key} for key in keys})
-    await _call(hass, "remove_discovered_contact", {"pubkey_prefix": "ab"})
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, "remove_discovered_contact", {"pubkey_prefix": "ab"})
     assert set(services.coordinator._discovered_contacts) == set(keys)
 
 

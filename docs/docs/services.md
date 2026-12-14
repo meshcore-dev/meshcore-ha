@@ -371,7 +371,7 @@ These services manage contacts. See [Contact Management](contacts.md).
 |---|---|---|
 | `add_selected_contact` | `entry_id` | Adds the contact in the discovered contact select to the companion |
 | `remove_selected_contact` | `entry_id` | Removes the contact in the added contact select from the companion |
-| [`remove_discovered_contact`](contacts.md#remove-discovered-contact) | `pubkey_prefix` (optional), `entry_id` | Removes one discovered contact and its entity from Home Assistant. The prefix must match one contact. Without `pubkey_prefix`, it uses the discovered contact select. |
+| [`remove_discovered_contact`](contacts.md#remove-discovered-contact) | `pubkey_prefix` (optional), `entry_id` | Removes one discovered contact and its entity from Home Assistant. The prefix must match one contact, or the service fails with an error. Without `pubkey_prefix`, it uses the discovered contact select. |
 | [`cleanup_unavailable_contacts`](contacts.md#cleanup-unavailable-contacts) | `entry_id` | Removes the contact binary sensors that are `unavailable` |
 | [`clear_discovered_contacts`](contacts.md#clearing-discovered-contacts) | `days_threshold` (1 to 365, optional), `entry_id` | Removes discovered contacts from Home Assistant |
 

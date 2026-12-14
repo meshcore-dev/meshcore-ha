@@ -191,6 +191,8 @@ data:
 
 The prefix must match one discovered contact. The service removes the contact and its entity. A later advert from the node creates them again. If you do not give `pubkey_prefix`, the service uses the contact selected in the discovered dropdown.
 
+The service fails with an error when no discovered contact matches the prefix, when more than one matches, or when nothing is given and nothing is selected. The error stops an automation. To continue, set `continue_on_error: true` on the action.
+
 ### Get Discovered Contact
 
 This service returns the full record of one discovered contact. Use it in **Data only** mode, where discovered contacts have no entity.
