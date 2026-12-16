@@ -4,6 +4,7 @@
   "codeowners": ["@awolden"],
   "config_flow": true,
   "dependencies": ["logbook", "http"],
+  "after_dependencies": ["recorder"],
   "documentation": "https://github.com/meshcore-dev/meshcore-ha",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/meshcore-dev/meshcore-ha/issues",
