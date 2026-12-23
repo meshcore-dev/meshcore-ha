@@ -1720,7 +1720,12 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         schema=UI_MESSAGE_SCHEMA,
     )
 
-    hass.services.async_register(
+    # The three contact cleanup services delete entities and stored contact
+    # data. Home Assistant lets only administrators delete a registry entity,
+    # so these are admin services too; a call with no user (an automation)
+    # still runs.
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_REMOVE_DISCOVERED_CONTACT,
         async_remove_discovered_contact_service,
@@ -1761,7 +1766,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
         _LOGGER.info(f"Removed {removed_count} unavailable MeshCore contact sensors")
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_CLEANUP_UNAVAILABLE_CONTACTS,
         async_cleanup_unavailable_contacts_service,
@@ -1831,7 +1837,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             await coordinator._cleanup_stale_discovered_contacts(365)
             _LOGGER.info(f"Cleared {removed_count} discovered contacts")
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_CLEAR_DISCOVERED_CONTACTS,
         async_clear_discovered_contacts_service,
