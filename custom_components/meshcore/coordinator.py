@@ -268,14 +268,21 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         self._deferred_nodes: dict[tuple[str, str], dict[str, Any]] = {}
         self._last_defer_log: dict[tuple[str, str], float] = {}
         self._path_reset_pending: set[str] = set()
+        # One Store object for the entry's life: a save queued on a replaced
+        # object would still fire after unload and could recreate the file
+        # after the entry's removal deleted it.
+        self._traffic_store_handle: Store[dict[str, Any]] | None = None
+        self._traffic_save_pending = False
+        self._traffic_switch_save: asyncio.Task | None = None
         self._traffic_store: Store[dict[str, Any]] | None = (
-            Store(hass, 1, f"{DOMAIN}.traffic_{config_entry.entry_id}")
-            if self._traffic_policy == POLICY_GOVERNED
-            else None
+            self._governed_traffic_store(self._traffic_policy)
         )
 
         self.tracked_contacts = set()
         self.tracked_diagnostic_binary_contacts = set()
+        # Discovered removals made before the contact table was read, whose
+        # entities wait for async_finish_deferred_teardowns.
+        self._deferred_discovered_teardowns: set[str] = set()
         self.channels_added = False
         self.telemetry_manager = None
         self._device_info_initialized = False
@@ -417,6 +424,81 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 contacts_dict[public_key] = contact_copy
 
         return list(contacts_dict.values())
+
+    def _contact_table_known(self) -> bool:
+        """Whether the node has answered a contact-table fetch at least once.
+
+        The session stamps every answer, an empty table included, so a node
+        with no added contacts still counts as read.
+        """
+        stamp = getattr(self.api, "contacts_reported_at", 0)
+        return isinstance(stamp, (int, float)) and stamp > 0
+
+    def is_added_contact(self, public_key: str) -> bool:
+        """Whether a contact is on the node, by the node's own contact table.
+
+        A discovered record's ``added_to_node`` flag cannot answer this: adding
+        a contact through Home Assistant sets the flag on the same dict the
+        discovered list holds, and removing the contact never clears it. Added
+        and discovered contacts share one ``<entry_id>_contact_<prefix12>``
+        sensor, so a discovered-contact teardown must ask here first.
+        """
+        if not public_key:
+            return False
+        if any(c.get("public_key") == public_key for c in self._contacts.values()):
+            return True
+        return public_key in (getattr(self.api, "contacts", None) or {})
+
+    def may_remove_discovered_entities(self, public_key: str) -> bool:
+        """Whether dropping a discovered record may also take its entities.
+
+        Until the node's contact table has been read, no contact can be shown
+        not to be added, so every discovered-contact removal drops the record
+        and keeps the entities, and calls ``defer_discovered_teardown``.
+        """
+        return self._contact_table_known() and not self.is_added_contact(public_key)
+
+    def forget_contact_sensor(self, pubkey_prefix: str) -> None:
+        """Stop tracking the contact sensor of a prefix whose entity was removed.
+
+        Sensor creation skips a key still tracked, so without this a node
+        heard again after its sensor was swept gets no sensor until a reload.
+        """
+        prefix = pubkey_prefix.lower()
+        for public_key in [
+            key for key in self.tracked_diagnostic_binary_contacts
+            if key[:12].lower() == prefix
+        ]:
+            self.tracked_diagnostic_binary_contacts.discard(public_key)
+
+    def defer_discovered_teardown(self, public_key: str) -> None:
+        """Remember a removal whose entities were kept only for lack of the table.
+
+        ``async_finish_deferred_teardowns`` decides each one once the node's
+        contact table has been read. A key kept because the contact is added
+        is not deferred: its entities are the added contact's.
+        """
+        if public_key and not self._contact_table_known():
+            self._deferred_discovered_teardowns.add(public_key)
+
+    def async_finish_deferred_teardowns(self) -> None:
+        """Tear down deferred removals now that the contact table is known.
+
+        A key that turned out to be added, or whose node was heard again and
+        is back in the discovered list, keeps its entities. Every other one
+        gets the full discovered-contact teardown: contact sensor, tracking,
+        and telemetry/GPS entities unless a subscription owns them. Runs
+        whatever the automatic-cleanup option says.
+        """
+        if not self._deferred_discovered_teardowns or not self._contact_table_known():
+            return
+        deferred, self._deferred_discovered_teardowns = (
+            self._deferred_discovered_teardowns, set()
+        )
+        for public_key in deferred:
+            if public_key in self._discovered_contacts or self.is_added_contact(public_key):
+                continue
+            self._remove_discovered_contact_entities(public_key)
 
     def _remove_contact_entity(self, entity_registry, pubkey_prefix: str) -> str | None:
         """Remove one contact's diagnostic binary_sensor; return its entity id.
@@ -693,6 +775,10 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
 
         for public_key in keys_to_evict:
             del self._discovered_contacts[public_key]
+            if not self.may_remove_discovered_entities(public_key):
+                # may belong to an added contact: keep the sensor
+                self.defer_discovered_teardown(public_key)
+                continue
             self.tracked_diagnostic_binary_contacts.discard(public_key)
             entity_id = self._remove_contact_entity(entity_registry, public_key[:12])
             if entity_id:
@@ -708,13 +794,27 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         """Remove discovered contacts whose lastmod exceeds the age threshold.
 
         Ages on lastmod (the companion's own clock) rather than last_advert,
-        which can carry an advertising node's wrong clock. ``added_to_node``
-        contacts are always preserved. Removals are batched so a large sweep
-        cannot flood the event bus and block the main thread.
+        which can carry an advertising node's wrong clock. Contacts on the
+        node are always preserved, judged by ``is_added_contact`` (the stored
+        ``added_to_node`` flag is not used: removing a contact never clears
+        it). Removals are batched so a large sweep cannot flood the event bus
+        and block the main thread.
 
-        Never early-returns: the orphan sweep below lives in the entity
-        registry, not the dict, so it must run even when nothing is stale.
+        Until the node's contact table has been read, the whole run is
+        skipped: an added contact cannot yet be told from a discovered one,
+        and the orphan sweep would remove added contacts' sensors. This
+        covers every caller (the daily run, the clear service, companion
+        integrations). Otherwise it never early-returns: the orphan sweep
+        lives in the entity registry, not the dict, so it must run even when
+        nothing is stale.
         """
+        if not self._contact_table_known():
+            _LOGGER.info(
+                "Stale contact cleanup skipped: the node's contact list has "
+                "not been read yet"
+            )
+            return 0
+
         now = time.time()
         threshold_seconds = days_threshold * 86400
         entity_registry = er.async_get(self.hass)
@@ -723,7 +823,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
 
         stale_keys: list[str] = []
         for public_key, contact in self._discovered_contacts.items():
-            if contact.get("added_to_node", False):
+            if self.is_added_contact(public_key):
                 skipped_node_contacts += 1
                 continue
             lastmod = contact.get("lastmod", 0)
@@ -785,6 +885,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             if suffix in live_pubkey_prefixes:
                 continue
             entity_registry.async_remove(entity.entity_id)
+            self.forget_contact_sensor(suffix)
             orphan_count += 1
             if orphan_count % batch_size == 0:
                 await asyncio.sleep(0)
@@ -931,7 +1032,15 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
     def _save_traffic_state(self) -> None:
         """Queue a debounced save of the node schedules; legacy keeps none."""
         if self._traffic_store is not None:
-            self._traffic_store.async_delay_save(self._traffic_snapshot, TRAFFIC_SAVE_DELAY)
+            self._traffic_save_pending = True
+            self._traffic_store.async_delay_save(
+                self._traffic_snapshot_for_delayed_save, TRAFFIC_SAVE_DELAY
+            )
+
+    def _traffic_snapshot_for_delayed_save(self) -> dict[str, Any]:
+        """The queued write's data; once it runs, unload has nothing to flush."""
+        self._traffic_save_pending = False
+        return self._traffic_snapshot()
 
     async def async_load_traffic_state(self) -> None:
         """Restore the node schedules saved before the last restart."""
@@ -994,6 +1103,25 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 await self._neighbor_store.async_save(self._persistable_neighbors())
             except Exception as ex:
                 _LOGGER.error("Error saving neighbor data: %s", ex)
+        # Saving now also cancels the queued write, which would otherwise fire
+        # after an entry's removal and recreate the store it deleted. A switch
+        # to Legacy already wrote and cleared it; wait for that write here.
+        if self._traffic_switch_save is not None:
+            switch_save, self._traffic_switch_save = self._traffic_switch_save, None
+            try:
+                await switch_save
+            except Exception as ex:
+                _LOGGER.error("Error saving node schedules: %s", ex)
+        if (
+            self._traffic_save_pending
+            and self._traffic_policy == POLICY_GOVERNED
+            and self._traffic_store_handle is not None
+        ):
+            self._traffic_save_pending = False
+            try:
+                await self._traffic_store_handle.async_save(self._traffic_snapshot())
+            except Exception as ex:
+                _LOGGER.error("Error saving node schedules: %s", ex)
 
     async def async_shutdown(self) -> None:
         """Stop scheduled refreshes, node tasks and the entry's own listeners."""
@@ -1210,14 +1338,31 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         """Switch the live traffic policy, keeping the node schedules in place."""
         if policy == self._traffic_policy:
             return
+        if self._traffic_save_pending and policy != POLICY_GOVERNED:
+            # Write the Governed state now, while the snapshot still holds the
+            # Governed budget. Saving also cancels the queued write, which
+            # would otherwise store the Legacy budget in the Governed file.
+            self._traffic_save_pending = False
+            self._traffic_switch_save = self.hass.async_create_task(
+                self._traffic_store_handle.async_save(self._traffic_snapshot()),
+                "meshcore traffic store save on policy switch",
+            )
         self._traffic_policy = policy
         self._rate_limiter = MeshBudget(policy)
-        self._traffic_store = (
-            Store(self.hass, 1, f"{DOMAIN}.traffic_{self.config_entry.entry_id}")
-            if policy == POLICY_GOVERNED
-            else None
-        )
+        self._traffic_store = self._governed_traffic_store(policy)
         self._save_traffic_state()
+
+    def _governed_traffic_store(
+        self, policy: TrafficPolicy
+    ) -> Store[dict[str, Any]] | None:
+        """The entry's traffic store under Governed, created once; None otherwise."""
+        if policy != POLICY_GOVERNED:
+            return None
+        if self._traffic_store_handle is None:
+            self._traffic_store_handle = Store(
+                self.hass, 1, f"{DOMAIN}.traffic_{self.config_entry.entry_id}"
+            )
+        return self._traffic_store_handle
 
     def update_telemetry_settings(self, config_entry: ConfigEntry) -> None:
         """Re-read the entry's settings into the live coordinator."""
@@ -1517,7 +1662,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self.logger.warning(f"Exception fetching neighbors for {repeater_name}: {ex}")
 
     def _remove_neighbor_entities(self, entity_registry, unique_id_prefix: str) -> list[str]:
-        """Remove every neighbour entity under a unique_id prefix; return their ids."""
+        """Remove every neighbour entity under a unique_id prefix; return their ids.
+
+        Their long-term statistics go too. Home Assistant keeps the statistics
+        of a removed entity until someone clears them, so each removed
+        neighbour would otherwise leave two orphaned statistics behind.
+        """
         removed = [
             entity.entity_id
             for entity in list(entity_registry.entities.values())
@@ -1526,6 +1676,11 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         ]
         for entity_id in removed:
             entity_registry.async_remove(entity_id)
+        if removed and "recorder" in self.hass.config.components:
+            # Imported here because it is needed only when entities are removed.
+            from homeassistant.components.recorder import get_instance
+
+            get_instance(self.hass).async_clear_statistics(removed)
         return removed
 
     def _persistable_neighbors(self) -> dict:
@@ -2139,10 +2294,19 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 self.logger.error(f"Error fetching device info: {ex}")
         
         await self._sync_contacts(current_time)
+        self.async_finish_deferred_teardowns()
 
         result_data["contacts"] = self.get_all_contacts()
 
-        if self._auto_cleanup_stale_contacts and self._stale_contact_days > 0:
+        # Wait for the node's contact table: until it has been read, an added
+        # contact cannot be told from a discovered one, and the cleanup's
+        # orphan sweep would take added contacts' sensors with it. The daily
+        # timer starts only once the cleanup has actually run.
+        if (
+            self._auto_cleanup_stale_contacts
+            and self._stale_contact_days > 0
+            and self._contact_table_known()
+        ):
             now_ts = time.time()
             if now_ts - self._last_stale_cleanup >= DAILY_CLEANUP_INTERVAL:
                 self._last_stale_cleanup = now_ts

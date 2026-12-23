@@ -94,6 +94,7 @@ def make_coordinator(enabled):
     coord._next_contact_sync = 0.0
     coord._contact_sync_backoff = 5
     coord.invalidate_contacts = lambda: None
+    coord.async_finish_deferred_teardowns = lambda: None
     coord._next_repeater_update_times = {}
     coord._next_telemetry_update_times = {}
     coord._repeater_consecutive_failures = {}
