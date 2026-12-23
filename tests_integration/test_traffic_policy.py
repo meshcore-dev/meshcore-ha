@@ -349,7 +349,7 @@ async def test_governed_state_survives_a_restart(
     snapshot = coordinator._traffic_snapshot()
     assert snapshot[PREFIX] == {
         "next_due": {"status": 1234, "telemetry": 0},
-        "failures": {"status": 0, "telemetry": 3},
+        "failures": {"status": 0, "telemetry": 3, "since_answer": 0},
         "auto_disabled": True,
     }
 

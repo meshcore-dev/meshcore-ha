@@ -9,7 +9,7 @@ The integration can monitor other nodes in your mesh. A node that you add for mo
 
 | You add it with | Node types | Polls |
 |---|---|---|
-| **Add Repeater Station** | Repeaters, room servers, sensor nodes | Status, telemetry (optional), neighbors (optional), login when necessary |
+| **Add Repeater Station** | Repeaters, room servers, sensor nodes | Status, telemetry (optional), neighbors (optional), login when necessary. For a sensor node: telemetry, login when necessary |
 | **Add Tracked Client** | Clients | Telemetry |
 
 The node must be in the contact list of the companion. If a repeater is only a discovered contact, the form shows `Contact not found`. If a client is only a discovered contact, the integration adds it but cannot poll it.
@@ -25,8 +25,8 @@ The node must be in the contact list of the companion. If a repeater is only a d
 |---|---|---|
 | **Available Repeaters** | None | The node to track. The list shows repeaters, room servers, sensor nodes, and contacts with "repeater", "room server", "roomserver" or "sensor" in the name. |
 | **Password** | Empty | The login password. Leave it blank for a node that gives access by ACL. |
-| **Enable Telemetry Polling** | Off | Also send telemetry polls, at the same interval as the status polls. |
-| **Enable Neighbor Entities (creates SNR and activity sensors for each neighbor seen by the repeater)** | Off | Read the neighbor list after each successful status poll. The UI gives MeshCore firmware 1.14.0 or later as the requirement. See [Repeater Neighbors](repeater-neighbors.md). |
+| **Enable Telemetry Polling** | Off | Also send telemetry polls, at the same interval as the status polls. A sensor node is polled for telemetry with this option on or off. |
+| **Enable Neighbor Entities (creates SNR and activity sensors for each neighbor seen by the repeater)** | Off | Read the neighbor list after each successful status poll. This option has no effect on a sensor node. The UI gives MeshCore firmware 1.14.0 or later as the requirement. See [Repeater Neighbors](repeater-neighbors.md). |
 | **Telemetry Refresh Rate (seconds)** | 7200 | The interval for all polls of this node. Minimum 300. |
 | **Disable Path Reset** | Off | Do not reset the route to this node after failures. See [Route reset](#route-reset). |
 
@@ -78,7 +78,7 @@ An add, edit or remove applies at once, without a reload. The schedules of the o
 
 ## How the integration polls a node
 
-Each node has a status schedule (repeaters, room servers, sensor nodes) and a telemetry schedule (clients, and repeaters with telemetry on). Both schedules use the interval of the node. Each poll starts after a random delay of 0 to 30 seconds.
+Each node has a status schedule (repeaters, room servers, sensor nodes) and a telemetry schedule (clients, and repeaters with telemetry on). A sensor node does not answer status requests, so its status schedule asks for telemetry instead, also when telemetry is off. Both schedules use the interval of the node. Each poll starts after a random delay of 0 to 30 seconds.
 
 ```mermaid
 sequenceDiagram
@@ -121,7 +121,7 @@ The reset does not occur when **Disable Path Reset** is on. Enable this option w
 
 ### Login
 
-The integration logs in to a node again before a status poll when the node has 5 or more status failures in a row. The last login must be more than 1 hour ago. A successful login resets the failure count.
+The integration logs in to a node again before a status poll when 5 or more polls of its status schedule failed since its last answer or login. The last login must be more than 1 hour ago. An advert from the node or a new route does not reset this count.
 
 ### Auto-disable
 

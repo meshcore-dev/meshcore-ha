@@ -115,11 +115,11 @@ Packet example:
   "raw": "<packet hex>",
   "SNR": "7.25",
   "RSSI": "-92",
-  "score": "1000",
-  "duration": "0",
   "hash": "<16 hex characters>"
 }
 ```
+
+`score` and `duration` are present only when the radio reports them. A companion does not, so its packets have neither field.
 
 `route` is `F` for flood and transport flood packets, or `D` for direct and transport direct packets. A packet with `route` `D` also has a `path` field.
 

@@ -47,6 +47,7 @@ from .const import (
     RX_LOG_CACHE_MAX_SIZE,
     RX_LOG_CACHE_TTL_SECONDS,
     SEEN_WINDOW_SECS,
+    NodeType,
     get_contact_discovery_mode,
 )
 from .radio import RadioSession, RadioUnavailable
@@ -248,10 +249,17 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         self._next_repeater_update_times = {}
         self._active_repeater_tasks = {}
         self._repeater_consecutive_failures = {}
+        # Failed status polls since the node last answered or logged in. Unlike
+        # the counter above, an advert or a healed route does not reset it:
+        # neither proves that the node still knows our login.
+        self._polls_since_answer: dict[str, int] = {}
         self._next_telemetry_update_times = {}
         self._active_telemetry_tasks = {}
         self._telemetry_consecutive_failures = {}
         self._last_successful_request = {}
+        # When an advert last resumed an auto-disabled node. It restarts the
+        # inactivity clock without claiming that the node answered.
+        self._resumed_at: dict[str, float] = {}
         self._auto_disabled_devices = set()
         self._missing_contacts_logged: set[str] = set()
 
@@ -1021,6 +1029,7 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 "failures": {
                     "status": self._repeater_consecutive_failures.get(prefix, 0),
                     "telemetry": self._telemetry_consecutive_failures.get(prefix, 0),
+                    "since_answer": self._polls_since_answer.get(prefix, 0),
                 },
                 "auto_disabled": prefix in self._auto_disabled_devices,
             }
@@ -1060,6 +1069,9 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self._next_telemetry_update_times[prefix] = next_due.get("telemetry", 0)
             self._repeater_consecutive_failures[prefix] = failures.get("status", 0)
             self._telemetry_consecutive_failures[prefix] = failures.get("telemetry", 0)
+            self._polls_since_answer[prefix] = failures.get(
+                "since_answer", failures.get("status", 0)
+            )
             if state.get("auto_disabled"):
                 self._auto_disabled_devices.add(prefix)
 
@@ -1388,12 +1400,17 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if not pubkey_prefix:
             return
+        self._polls_since_answer.pop(pubkey_prefix, None)
+        self._auto_disabled_devices.discard(pubkey_prefix)
+        self._last_successful_request[pubkey_prefix] = time.time()
+        self._restart_backoff(pubkey_prefix)
+
+    def _restart_backoff(self, pubkey_prefix: str) -> None:
+        """Make a node's polls due now, with no failures behind them."""
         self._next_repeater_update_times[pubkey_prefix] = 0
         self._next_telemetry_update_times[pubkey_prefix] = 0
         self._repeater_consecutive_failures.pop(pubkey_prefix, None)
         self._telemetry_consecutive_failures.pop(pubkey_prefix, None)
-        self._auto_disabled_devices.discard(pubkey_prefix)
-        self._last_successful_request[pubkey_prefix] = time.time()
         self._save_traffic_state()
 
     def rearm_heard_node(self, public_key: str) -> None:
@@ -1401,7 +1418,11 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
 
         Covers auto-disabled nodes and tracked nodes still backing off after
         failed polls: hearing the node means it is reachable again, so its
-        next poll is due now and its failure counters start over.
+        next poll is due now and its backoff starts over. An advert is not an
+        answer, though. A repeater that rebooted and lost our login still
+        adverts, so the failures that lead to a new login and the time of the
+        last answer are kept. Only an auto-disabled node gets a new inactivity
+        clock, or the next tick would disable it again.
         """
         if self._traffic_policy != POLICY_GOVERNED:
             return
@@ -1412,14 +1433,20 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             struggling.update(prefix for prefix, count in failures.items() if count)
         for prefix in struggling:
-            if public_key.startswith(prefix):
-                self.seed_tracked_node(prefix)
+            if not public_key.startswith(prefix):
+                continue
+            if prefix in self._auto_disabled_devices:
+                self._auto_disabled_devices.discard(prefix)
+                self._resumed_at[prefix] = time.time()
+            self._restart_backoff(prefix)
 
     def record_status_response(self, public_key: str) -> None:
         """Stamp a tracked node's last success from a status answered outside a poll.
 
         A manual ``req_status_sync`` refreshes the node's stats sensors, so its
         online sensor should agree instead of waiting for the next scheduled poll.
+        Governed also ends the node's backoff or auto-disable, as an answered
+        poll would.
         """
         if not public_key:
             return
@@ -1428,8 +1455,16 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             prefix = node_config.get("pubkey_prefix", "")
             if prefix and public_key.startswith(prefix):
                 self._last_successful_request[prefix] = time.time()
+                self._polls_since_answer.pop(prefix, None)
+                if self._traffic_policy == POLICY_GOVERNED:
+                    self._repeater_consecutive_failures.pop(prefix, None)
+                    self._auto_disabled_devices.discard(prefix)
+                    next_poll = self._current_time() + self.get_device_update_interval(prefix)
+                    if self._next_repeater_update_times.get(prefix, 0) > next_poll:
+                        self._next_repeater_update_times[prefix] = next_poll
                 stamped = True
         if stamped:
+            self._save_traffic_state()
             self.async_update_listeners()
 
     def forget_tracked_node(self, pubkey_prefix: str, node_type: str) -> None:
@@ -1453,7 +1488,9 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self._next_telemetry_update_times,
             self._repeater_consecutive_failures,
             self._telemetry_consecutive_failures,
+            self._polls_since_answer,
             self._last_successful_request,
+            self._resumed_at,
             self._repeater_login_times,
             self._repeater_firmware,
         ):
@@ -1834,6 +1871,9 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
     async def _update_repeater(self, repeater_config):
         """Request a repeater's status, logging in first when it keeps failing.
 
+        A sensor node is asked for telemetry instead: its firmware never
+        answers a status request.
+
         Runs as its own background task so the coordinator tick never blocks on
         the mesh.
         """
@@ -1868,19 +1908,22 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             self._missing_contacts_logged.discard(pubkey_prefix)
 
             failure_count = self._repeater_consecutive_failures.get(pubkey_prefix, 0)
+            login_failures = max(failure_count, self._polls_since_answer.get(pubkey_prefix, 0))
+            polls_telemetry = contact.get("type") == NodeType.SENSOR
+            operation = OP_TELEMETRY if polls_telemetry else OP_STATUS
             has_path = contact.get("out_path_len", -1) > -1
             lane = classify_lane(
-                OP_STATUS, contact, path_reset=pubkey_prefix in self._path_reset_pending
+                operation, contact, path_reset=pubkey_prefix in self._path_reset_pending
             )
             cost = request_cost(lane, contact)
 
             if should_login(
                 self._traffic_policy,
-                failure_count,
+                login_failures,
                 self._repeater_login_times.get(pubkey_prefix, 0),
                 self._current_time(),
             ):
-                self.logger.info(f"Attempting login to repeater {repeater_name} after {failure_count} failures")
+                self.logger.info(f"Attempting login to repeater {repeater_name} after {login_failures} failures")
 
                 if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
                     self.logger.debug(f"Rate limited: skipping login to {repeater_name}")
@@ -1904,6 +1947,9 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                         self._increment_success(pubkey_prefix)
                         self._repeater_login_times[pubkey_prefix] = self._current_time()
                         self._repeater_consecutive_failures[pubkey_prefix] = 0
+                        self._polls_since_answer.pop(pubkey_prefix, None)
+                        if self._traffic_policy == POLICY_GOVERNED:
+                            failure_count = 0  # legacy keeps counting from before the login
                     else:
                         self.logger.error(f"Login to repeater {repeater_name} failed or timed out")
                         self._increment_failure(pubkey_prefix)
@@ -1916,10 +1962,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                     self._repeater_login_times[pubkey_prefix] = self._current_time()
                 await asyncio.sleep(1)
 
-            self.logger.debug(f"Sending status request to repeater: {repeater_name} ({pubkey_prefix})")
+            self.logger.debug(
+                f"Sending {operation} request to repeater: {repeater_name} ({pubkey_prefix})"
+            )
 
             if not self._rate_limiter.try_consume(lane, cost, scheduled=True):
-                self.logger.debug(f"Rate limited: skipping status request to {repeater_name}")
+                self.logger.debug(f"Rate limited: skipping {operation} request to {repeater_name}")
                 if denial_counts_as_failure(self._traffic_policy):
                     await self._record_node_failure(
                         pubkey_prefix, failure_count + 1, update_interval, "repeater"
@@ -1929,18 +1977,22 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                 return
 
             self._begin_attempt(pubkey_prefix, OP_STATUS)
-            status_event = await self.api.req_status(contact)
-            result = status_event.payload if status_event else None
-            _LOGGER.debug(f"Status response received: {result}")
+            if polls_telemetry:
+                response = await self.api.req_telemetry(contact)
+                result = response.payload.get("lpp") if response else None
+            else:
+                response = await self.api.req_status(contact)
+                result = response.payload if response else None
+            _LOGGER.debug(f"{operation.capitalize()} response received: {result}")
 
             if not result:
-                self.logger.warning(f"Error requesting status from repeater {repeater_name}: no response (timeout or send failure)")
+                self.logger.warning(f"Error requesting {operation} from repeater {repeater_name}: no response (timeout or send failure)")
                 await self._record_node_failure(
                     pubkey_prefix, failure_count + 1, update_interval, "repeater",
                     node_config=repeater_config, contact=contact, has_path=has_path,
                     lane=lane,
                 )
-            elif result.get('uptime', 0) == 0:
+            elif not polls_telemetry and result.get('uptime', 0) == 0:
                 self.logger.warning(f"Malformed status response from repeater {repeater_name}: {result}")
                 await self._record_node_failure(
                     pubkey_prefix, failure_count + 1, update_interval, "repeater", lane=lane
@@ -1948,9 +2000,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 self.logger.debug(f"Successfully updated repeater {repeater_name}")
                 self._repeater_consecutive_failures[pubkey_prefix] = 0
+                self._polls_since_answer.pop(pubkey_prefix, None)
                 self._increment_success(pubkey_prefix)
 
-                if repeater_config.get(CONF_REPEATER_NEIGHBORS_ENABLED, False):
+                if not polls_telemetry and repeater_config.get(
+                    CONF_REPEATER_NEIGHBORS_ENABLED, False
+                ):
                     await self._fetch_repeater_neighbors(contact, repeater_name, pubkey_prefix)
 
                 self.async_update_listeners()
@@ -1999,6 +2054,10 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             else self._repeater_consecutive_failures
         )
         counters[pubkey_prefix] = failures
+        if update_type != "telemetry":
+            self._polls_since_answer[pubkey_prefix] = (
+                self._polls_since_answer.get(pubkey_prefix, 0) + 1
+            )
         self._increment_failure(pubkey_prefix)
         routed = lane == LANE_DIRECT
         if node_config is not None and should_reset_path(
@@ -2454,10 +2513,13 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                     continue
 
                 if may_auto_disable:
-                    last_success = self._last_successful_request.get(
-                        pubkey_prefix, self._coordinator_start_time
+                    active_since = max(
+                        self._last_successful_request.get(
+                            pubkey_prefix, self._coordinator_start_time
+                        ),
+                        self._resumed_at.get(pubkey_prefix, 0),
                     )
-                    idle_hours = (current_time - last_success) / 3600
+                    idle_hours = (current_time - active_since) / 3600
                     if idle_hours >= AUTO_DISABLE_HOURS:
                         # Governed persists the set, so a restart does not bring it back.
                         resume = (
@@ -2500,6 +2562,8 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
                         )
                         continue
                     self._missing_contacts_logged.discard(pubkey_prefix)
+                    if key == "repeater_telemetry" and contact.get("type") == NodeType.SENSOR:
+                        continue  # the status loop already polls its telemetry
 
                 _LOGGER.debug(start_msg, node_name)
                 tasks[pubkey_prefix] = self.config_entry.async_create_background_task(

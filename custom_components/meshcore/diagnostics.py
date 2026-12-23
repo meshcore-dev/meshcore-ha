@@ -125,6 +125,7 @@ def _node(coordinator: Any, record: Mapping[str, Any], kind: str) -> dict[str, A
             "neighbors_enabled": record.get(CONF_REPEATER_NEIGHBORS_ENABLED, False),
             "next_status": _when(_lookup(coordinator, "_next_repeater_update_times", prefix)),
             "status_failures": _lookup(coordinator, "_repeater_consecutive_failures", prefix, 0),
+            "polls_since_answer": _lookup(coordinator, "_polls_since_answer", prefix, 0),
             "last_login": _when(_lookup(coordinator, "_repeater_login_times", prefix)),
         })
     return node

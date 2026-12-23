@@ -136,7 +136,7 @@ A poll fails when the node does not answer, or when it sends a status with an up
 |---|---|
 | 1 or more consecutive failures | Retry. See [Retry spacing](#retry-spacing). |
 | 3 or more failures with no answer, and a known route | Reset the route. Then start [route healing](#route-healing-governed). |
-| 5 or more status failures of a repeater | Send a new login before the next status poll, a maximum of one time each hour. The login uses the lane of that poll. |
+| 5 or more status failures of a repeater since its last answer or login. An advert or a new route does not reset this count. | Send a new login before the next status poll, a maximum of one time each hour. The login uses the lane of that poll. |
 | No successful request for 120 hours | [Auto-disable](#auto-disable) the node |
 
 ### Retry spacing
@@ -174,7 +174,7 @@ sequenceDiagram
     R-->>C: status
 ```
 
-- If a discovery finds a route, the failure count goes to 0. The next poll uses the new route.
+- If a discovery finds a route, the failure count goes to 0, except the count that leads to a new login. The next poll uses the new route.
 - If no discovery finds a route, or the flood lane is empty, the next poll floods with the long backoff.
 - Each discovery waits 15 to 30 s for an answer. Other requests wait during the burst, because the companion has one slot for a pending mesh request.
 - The integration keeps the first route that answers. This can be the same weak route again. If healing finds the same weak route two or more times, [pin a better route](#pinning-a-route-and-turning-off-route-resets).
@@ -204,6 +204,7 @@ The node stays disabled after a restart. It resumes when one of these occurs:
 
 - You edit the node in **Manage Monitored Devices** and select **Submit**, also with no change.
 - The companion hears the node again: an advert, or a contact update from the node.
+- The node answers a `req_status_sync` command.
 
 ## State across restarts
 

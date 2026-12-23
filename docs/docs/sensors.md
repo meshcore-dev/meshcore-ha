@@ -135,7 +135,7 @@ The values come from the status response of each tracked repeater, once per upda
 | Received Direct Messages | `recv_direct` | - | - | Total increasing |
 | Direct Duplicates | `direct_dups` | - | - | Total increasing |
 | Flood Duplicates | `flood_dups` | - | - | Total increasing |
-| Full Events | `full_evts` | - | - | Total increasing |
+| Error Flags | `full_evts` | - | - | - |
 | Receive Errors | `recv_errors` | - | - | Total increasing |
 | TX Queue Length | `tx_queue_len` | - | - | Measurement |
 | Noise Floor | `noise_floor` | dBm | 0 | Measurement |
@@ -172,7 +172,7 @@ A repeater with **Enable Neighbor Entities** set gets the Neighbor Count, Neighb
 
 ## Telemetry sensors (Cayenne LPP)
 
-The integration creates a telemetry sensor when a node first sends a reading with a new channel and type. It requests telemetry from each tracked client and from each tracked repeater with **Enable Telemetry Polling** set. It also requests it from the companion when **Enable Self Telemetry** is set. A node can also send telemetry with no request.
+The integration creates a telemetry sensor when a node first sends a reading with a new channel and type. It requests telemetry from each tracked client and from each tracked repeater with **Enable Telemetry Polling** set. A tracked sensor node is always asked. It also requests it from the companion when **Enable Self Telemetry** is set. A node can also send telemetry with no request.
 
 | Node | Entity ID format | Example |
 |---|---|---|

@@ -177,6 +177,7 @@ async def test_repeater_polling_and_telemetry_continue_when_disabled():
     coord._auto_disabled_devices = set()
     coord._missing_contacts_logged = set()
     coord._last_successful_request = {}
+    coord._resumed_at = {}
     coord._coordinator_start_time = 1000
     coord._active_repeater_tasks = {}
     coord._active_telemetry_tasks = {}

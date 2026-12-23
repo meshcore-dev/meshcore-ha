@@ -235,3 +235,15 @@ async def test_first_live_broker_and_failed_restart(hass, runtime):
         assert sensor.async_write_ha_state.call_count == count
     finally:
         await sensor.async_will_remove_from_hass()
+
+
+def test_a_packet_reports_score_and_duration_only_when_the_radio_does(hass, runtime):
+    """A companion sends neither, and a made-up score reads as a perfect reception."""
+    normalize = runtime.coordinator.mqtt_uploader._normalize_packet_event
+
+    companion = normalize("RX_LOG_DATA", {"payload": "0000000000", "snr": -11.0})
+    assert "score" not in companion
+    assert "duration" not in companion
+
+    reported = normalize("RX_LOG_DATA", {"payload": "0000000000", "score": 0, "duration": 87})
+    assert (reported["score"], reported["duration"]) == ("0", "87")
