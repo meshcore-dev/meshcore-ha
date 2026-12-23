@@ -1309,10 +1309,14 @@ class MeshCoreMqttUploader:
             "raw": raw_hex,
             "SNR": str(payload.get("snr", "")),
             "RSSI": str(payload.get("rssi", "")),
-            "score": str(payload.get("score", "1000")),
-            "duration": str(payload.get("duration", "0")),
             "hash": hash_value,
         }
+
+        # Companion radios report neither of these. Leave them out then: a
+        # default score of 1000 would claim perfect reception.
+        for field in ("score", "duration"):
+            if payload.get(field) is not None:
+                packet[field] = str(payload[field])
 
         path = str(parsed.get("path", "")).strip().upper() if parsed else ""
         if path and route == "D":

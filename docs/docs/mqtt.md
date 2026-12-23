@@ -115,13 +115,13 @@ Packet example:
   "raw": "<packet hex>",
   "SNR": "7.25",
   "RSSI": "-92",
-  "score": "1000",
-  "duration": "0",
   "hash": "<16 hex characters>"
 }
 ```
 
 `route` is `F` for flood and transport flood packets, or `D` for direct and transport direct packets. A packet with `route` `D` also has a `path` field.
+
+A packet has the `score` and `duration` fields only when the radio reports them. Companion radios do not report them.
 
 Raw Event example:
 
