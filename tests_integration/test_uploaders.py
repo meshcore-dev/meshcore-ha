@@ -205,6 +205,30 @@ def test_the_queue_sheds_packet_logs_before_anything_else(
     assert newest == PUBLISH_QUEUE_MAX * 2 - 1
 
 
+def test_a_packet_has_no_score_unless_the_radio_sent_one(hass: HomeAssistant) -> None:
+    """A made-up score would tell analyzers a weak packet was received perfectly."""
+    uploader = _uploader(hass, connected=True)
+    event = {"payload": "11007F", "snr": -11.0, "rssi": -118}
+
+    packet = uploader._normalize_packet_event("EventType.RX_LOG_DATA", event)
+
+    assert packet is not None
+    assert (packet["SNR"], packet["RSSI"]) == ("-11.0", "-118")
+    assert "score" not in packet
+    assert "duration" not in packet
+
+
+def test_a_packet_keeps_the_score_the_radio_sent(hass: HomeAssistant) -> None:
+    """Zero is a real score and is published like any other."""
+    uploader = _uploader(hass, connected=True)
+    event = {"payload": "11007F", "score": 0, "duration": 345}
+
+    packet = uploader._normalize_packet_event("EventType.RX_LOG_DATA", event)
+
+    assert packet is not None
+    assert (packet["score"], packet["duration"]) == ("0", "345")
+
+
 async def test_the_queue_drains_on_one_task(hass: HomeAssistant) -> None:
     """Every queued event reaches the publisher, in order, from one consumer."""
     uploader = _uploader(hass, connected=True)
