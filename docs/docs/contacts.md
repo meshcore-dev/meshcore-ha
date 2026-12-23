@@ -193,6 +193,8 @@ The prefix must match one discovered contact. The service removes the contact an
 
 If the contact is also on the companion, the service removes only the old discovered record. The contact keeps its entities. Right after a start, the integration does not yet know which contacts are on the companion. Until it has read the companion's contact list, every removal keeps the entities. As soon as the list is read, the integration removes them, unless the contact is on the companion or the node was heard again. This happens even when the automatic cleanup is turned off. If an unavailable contact sensor is still left, run `meshcore.cleanup_unavailable_contacts`.
 
+The service fails with an error when no discovered contact matches the prefix, when more than one matches, or when nothing is given and nothing is selected. The error stops an automation. To continue, set `continue_on_error: true` on the action.
+
 ### Get Discovered Contact
 
 This service returns the full record of one discovered contact. Use it in **Data only** mode, where discovered contacts have no entity.
