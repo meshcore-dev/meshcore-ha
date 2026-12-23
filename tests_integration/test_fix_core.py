@@ -9,11 +9,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder.statistics import (
+    async_import_statistics,
+    async_list_statistic_ids,
+)
 from homeassistant.components.sensor import SensorEntityDescription
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from meshcore.events import Event, EventType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
 
 from custom_components.meshcore import async_setup_entry
 from custom_components.meshcore import coordinator as coordinator_module
@@ -313,6 +323,70 @@ async def test_removed_stale_neighbor_stays_out_while_the_repeater_reports_it(me
     await coordinator._fetch_repeater_neighbors(CONTACT, "Repeater", PREFIX)
     assert fetch.await_count == 2
     assert sorted(coordinator._repeater_neighbors[PREFIX]) == ["recent"]
+
+
+def _register_neighbor_sensors(hass, entry, neighbor: str) -> list[str]:
+    """Register a neighbour's SNR and Seen sensors under the platform's unique ids."""
+    registry = er.async_get(hass)
+    base = f"{entry.entry_id}_repeater_{PREFIX}_neighbor_{neighbor[:12]}"
+    return [
+        registry.async_get_or_create(
+            "sensor", DOMAIN, f"{base}_{suffix}", config_entry=entry,
+            suggested_object_id=f"neighbor_{neighbor[:6]}_{suffix}",
+        ).entity_id
+        for suffix in ("snr", "seen")
+    ]
+
+
+async def _statistic_ids(hass, entity_ids: list[str]) -> list[str]:
+    found = await async_list_statistic_ids(hass, set(entity_ids))
+    return sorted(item["statistic_id"] for item in found)
+
+
+async def test_removing_a_stale_neighbor_clears_its_statistics(recorder_mock, hass, mesh, monkeypatch):
+    """Home Assistant keeps a removed entity's statistics unless they are cleared."""
+    coordinator = mesh.coordinator
+    clock = SimpleNamespace(value=5000000.0)
+    monkeypatch.setattr(coordinator_module, "time", SimpleNamespace(time=lambda: clock.value))
+    old, recent = "a1" * 16, "b2" * 16
+    coordinator._repeater_neighbors[PREFIX] = {
+        old: {"pubkey": old, "snr": 5, "secs_ago": 30 * 86400, "last_updated": clock.value,
+              "seen_timestamps": []},
+        recent: {"pubkey": recent, "snr": 7, "secs_ago": 60, "last_updated": clock.value,
+                 "seen_timestamps": []},
+    }
+    old_ids = _register_neighbor_sensors(hass, mesh.entry, old)
+    recent_ids = _register_neighbor_sensors(hass, mesh.entry, recent)
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    for entity_id in old_ids + recent_ids:
+        async_import_statistics(
+            hass,
+            {"mean_type": StatisticMeanType.ARITHMETIC, "has_sum": False, "name": None,
+             "source": "recorder", "statistic_id": entity_id,
+             "unit_class": None, "unit_of_measurement": None},
+            [{"start": hour, "mean": 5.0}],
+        )
+    await async_wait_recording_done(hass)
+    assert await _statistic_ids(hass, old_ids + recent_ids) == sorted(old_ids + recent_ids)
+
+    assert await coordinator._cleanup_stale_neighbors(7) == 1
+    await async_wait_recording_done(hass)
+
+    registry = er.async_get(hass)
+    assert [registry.async_get(entity_id) for entity_id in old_ids] == [None, None]
+    # The neighbour that stays keeps its sensors and its statistics.
+    assert await _statistic_ids(hass, old_ids + recent_ids) == sorted(recent_ids)
+
+
+async def test_removing_neighbor_sensors_works_without_the_recorder(hass, mesh):
+    coordinator = mesh.coordinator
+    entity_ids = _register_neighbor_sensors(hass, mesh.entry, "a1" * 16)
+    assert "recorder" not in hass.config.components
+
+    assert coordinator.cleanup_neighbor_entities(PREFIX) == 2
+
+    registry = er.async_get(hass)
+    assert [registry.async_get(entity_id) for entity_id in entity_ids] == [None, None]
 
 
 @pytest.mark.parametrize("slot,label", [(0, "public"), (2, "2")])
