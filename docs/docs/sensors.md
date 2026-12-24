@@ -33,7 +33,7 @@ A node that you do not track has its advertised name. If the contact has no name
 | Other node | `MeshCore Node: <name> (<node pk6>)` | Telemetry sensors and GPS tracker of a node that you do not track |
 | No device | - | Select and text helpers, CLI Console sensor, CLI buttons |
 
-A room server or sensor node that you add with **Add Repeater Station** gets a repeater device. When you remove a tracked node, the integration removes its device and entities. The contact sensor of the node stays.
+A room server or sensor node that you add with **Add Repeater Station** gets a repeater device. The device of a sensor node has no repeater sensors and no neighbor sensors. When you remove a tracked node, the integration removes its device and entities. The contact sensor of the node stays.
 
 ## Availability summary
 
@@ -116,7 +116,7 @@ The entity ID format is `sensor.meshcore_<pk6>_<key>_<name>`, for example `senso
 
 ## Repeater sensors
 
-The values come from the status response of each tracked repeater, once per update interval. The entity ID format is `sensor.meshcore_<pk10>_<key>_<name>`, for example `sensor.meshcore_def456abc0_noise_floor_myrepeater`.
+The values come from the status response of each tracked repeater, once per update interval. A tracked sensor node does not have these sensors, because its firmware does not answer status requests. Its values come as [telemetry sensors](#telemetry-sensors-cayenne-lpp). The entity ID format is `sensor.meshcore_<pk10>_<key>_<name>`, for example `sensor.meshcore_def456abc0_noise_floor_myrepeater`.
 
 | Sensor | Key | Unit | Precision | State class |
 |---|---|---|---|---|
