@@ -5,7 +5,7 @@
 pytest-homeassistant-custom-component==0.13.372
 # Match the version this Home Assistant release pins; phcc patches a function
 # that habluetooth 10 removed. Bump together with the phcc pin.
-habluetooth==7.1.2
+habluetooth==10.0.1
 # Pulled in because the integration depends on logbook -> frontend.
 home-assistant-frontend
 meshcore>=2.3.22,<2.3.23
