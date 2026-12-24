@@ -16,6 +16,7 @@ _MOCKS = [
     "homeassistant.helpers.entity_registry",
     "homeassistant.helpers.service",
     "homeassistant.helpers.storage",
+    "homeassistant.helpers.typing",
     "homeassistant.helpers.device_registry",
     "homeassistant.helpers.entity",
     "homeassistant.helpers.update_coordinator",
