@@ -66,6 +66,7 @@ async def mesh(hass, enable_custom_integrations) -> AsyncIterator[SimpleNamespac
 async def test_diagnostics_describe_the_entry_without_secrets(hass, mesh):
     coordinator = mesh.coordinator
     coordinator._repeater_consecutive_failures[REPEATER] = 3
+    coordinator._polls_since_answer[REPEATER] = 4
     coordinator._next_repeater_update_times[REPEATER] = 1_800_000_000
     coordinator._increment_success(REPEATER)
     coordinator._increment_failure(REPEATER)
@@ -85,6 +86,7 @@ async def test_diagnostics_describe_the_entry_without_secrets(hass, mesh):
     assert repeater["pubkey_prefix"] == REPEATER
     assert repeater["route"] == {"type": "direct", "path_len": 2}
     assert repeater["status_failures"] == 3
+    assert repeater["polls_since_answer"] == 4
     assert repeater["next_status"].startswith("2027-01-15")
     assert (repeater["request_successes"], repeater["request_failures"]) == (1, 1)
     assert client["route"] is None

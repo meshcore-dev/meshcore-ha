@@ -103,7 +103,6 @@ def _assert_rearmed(coordinator, prefix=PREFIX):
     assert prefix not in coordinator._telemetry_consecutive_failures
     assert coordinator._next_repeater_update_times[prefix] == 0
     assert coordinator._next_telemetry_update_times[prefix] == 0
-    assert coordinator._last_successful_request[prefix] > 0
 
 
 @pytest.mark.parametrize("kind", ["repeaters", "clients"])
@@ -112,8 +111,11 @@ async def test_changed_node_edit_rearms_only_that_node(mesh, kind):
     old = getattr(coordinator.settings, kind)[0]
     _disable(coordinator, old.pubkey_prefix)
     coordinator._auto_disabled_devices.add("other")
+    coordinator._polls_since_answer[old.pubkey_prefix] = 4
     _apply_node_edit(coordinator, old, replace(old, update_interval=old.update_interval + 1))
     _assert_rearmed(coordinator, old.pubkey_prefix)
+    assert old.pubkey_prefix not in coordinator._polls_since_answer
+    assert coordinator._last_successful_request[old.pubkey_prefix] > 0
     assert "other" in coordinator._auto_disabled_devices
 
 
@@ -125,6 +127,7 @@ async def test_advert_rearms_governed_but_not_legacy(mesh, monkeypatch):
     await mesh.radio.emit(EventType.ADVERTISEMENT, {"public_key": CONTACT["public_key"]})
     await asyncio.sleep(0)
     _assert_rearmed(coordinator)
+    assert PREFIX not in coordinator._last_successful_request  # an advert is not an answer
     coordinator._traffic_policy = "legacy"
     _disable(coordinator)
     await mesh.radio.emit(EventType.ADVERTISEMENT, {"public_key": CONTACT["public_key"]})
@@ -140,10 +143,12 @@ async def test_advert_rearms_a_node_still_backing_off(mesh, monkeypatch):
     coordinator._telemetry_consecutive_failures[PREFIX] = 2
     coordinator._next_repeater_update_times[PREFIX] = 9999999999
     coordinator._next_telemetry_update_times[PREFIX] = 9999999999
+    coordinator._last_successful_request[PREFIX] = 5
     assert PREFIX not in coordinator._auto_disabled_devices
     await mesh.radio.emit(EventType.ADVERTISEMENT, {"public_key": CONTACT["public_key"]})
     await asyncio.sleep(0)
     _assert_rearmed(coordinator)
+    assert coordinator._last_successful_request[PREFIX] == 5  # an advert is not an answer
 
     coordinator._repeater_consecutive_failures[PREFIX] = 0
     coordinator._telemetry_consecutive_failures[PREFIX] = 0
