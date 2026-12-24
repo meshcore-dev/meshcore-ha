@@ -14,6 +14,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import async_entries_for_config_entry
 from homeassistant.helpers.device_registry import async_get as async_get_device_registry
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
@@ -502,13 +503,42 @@ REPEATER_SENSORS = [
 ]
 
 
+def _is_sensor_node(coordinator, node_config: dict) -> bool:
+    """Whether a tracked node runs sensor firmware.
+
+    That firmware answers neither status nor neighbour requests, so the sensors
+    fed by those answers would never get a value. A node whose contact is not
+    known yet is treated as a repeater.
+    """
+    contact = coordinator.get_contact_by_prefix(node_config.get("pubkey_prefix", ""))
+    return contact.get("type") == NodeType.SENSOR
+
+
+def _remove_repeater_only_sensors(hass: HomeAssistant, coordinator, node_config: dict) -> None:
+    """Remove the repeater-only sensors that older versions gave a sensor node."""
+    prefix = node_config.get("pubkey_prefix", "")
+    device_id = f"{coordinator.config_entry.entry_id}_repeater_{prefix}"
+    entity_registry = er.async_get(hass)
+
+    def registered(unique_id: str) -> str | None:
+        return entity_registry.async_get_entity_id(ENTITY_DOMAIN_SENSOR, DOMAIN, unique_id)
+
+    for description in REPEATER_SENSORS:
+        if entity_id := registered(f"{device_id}_{description.key}_{prefix[:6]}"):
+            entity_registry.async_remove(entity_id)
+    if prefix in coordinator._repeater_neighbors or registered(f"{device_id}_neighbor_count"):
+        coordinator.cleanup_neighbor_entities(prefix)
+
+
 def build_neighbor_count_sensors(coordinator, repeater: dict) -> list[SensorEntity]:
     """Build a repeater's neighbour counter, or nothing when the toggle is off.
 
     Split out so turning neighbours on for a tracked repeater creates the same
     sensor a fresh setup would have created.
     """
-    if not repeater.get(CONF_REPEATER_NEIGHBORS_ENABLED, False):
+    if not repeater.get(CONF_REPEATER_NEIGHBORS_ENABLED, False) or _is_sensor_node(
+        coordinator, repeater
+    ):
         return []
     try:
         return [
@@ -533,7 +563,7 @@ def build_node_sensors(
     """
     entities: list[SensorEntity] = []
 
-    if node_type == "repeater":
+    if node_type == "repeater" and not _is_sensor_node(coordinator, node_config):
         for description in REPEATER_SENSORS:
             try:
                 entities.append(
@@ -643,6 +673,8 @@ async def async_setup_entry(
 
     for repeater in repeater_subscriptions:
         _LOGGER.info(f"Creating sensors for repeater: {repeater.get("name")} ({repeater.get("pubkey_prefix")})")
+        if _is_sensor_node(coordinator, repeater):
+            _remove_repeater_only_sensors(hass, coordinator, repeater)
         entities.extend(build_node_sensors(coordinator, repeater, "repeater"))
 
     # Add path sensors for tracked clients
@@ -1580,6 +1612,10 @@ class MeshCorePathSensor(CoordinatorEntity, SensorEntity):
             **via_companion(coordinator.hass, coordinator.config_entry.entry_id),
         }
 
+        # A sensor node has no status sensors to put its firmware on the device.
+        firmware = coordinator.repeater_firmware(self.pubkey_prefix)
+        if node_type == "repeater" and firmware:
+            device_info["sw_version"] = firmware
         self._attr_device_info = DeviceInfo(**device_info)
         self._native_value = None
 
