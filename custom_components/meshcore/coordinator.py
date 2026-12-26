@@ -962,6 +962,12 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
         """Return the traffic policy this entry runs under."""
         return self._traffic_policy
 
+    def has_interactive_budget(self, lane: Lane, contact: Any = None) -> bool:
+        """Whether a user-driven mesh send could be charged now, without spending."""
+        if self._traffic_policy != POLICY_GOVERNED:
+            return True
+        return self._rate_limiter.next_eligible(lane, request_cost(lane, contact)) <= 0
+
     def check_interactive_budget(self, lane: Lane, contact: Any = None) -> float:
         """Charge a user-driven mesh send; seconds to wait when it is refused.
 

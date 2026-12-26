@@ -1,7 +1,9 @@
 """Session stand-ins for tiers that cannot run the real RadioSession."""
 
+import asyncio
 from contextlib import asynccontextmanager
-from inspect import signature
+from inspect import isawaitable, signature
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -31,6 +33,7 @@ class StubSession:
         self.self_info: dict[str, Any] = {}
         self.contacts_dirty = False
         self.contacts_reported_at = 0.0
+        self._subscriptions: list[tuple[Any, Any, dict[str, Any] | None]] = []
         self.__dict__.update(attributes)
 
     @property
@@ -78,6 +81,69 @@ class StubSession:
     def contact_by_name(self, name: str) -> dict | None:
         """Resolve a contact by advertised name from the scripted table."""
         return next((c for c in self.contacts.values() if c.get("adv_name") == name), None)
+
+    def subscribe(
+        self,
+        event_type: Any,
+        handler: Any,
+        *,
+        attribute_filters: dict[str, Any] | None = None,
+    ) -> Any:
+        """Register a handler and return its remover, like RadioSession."""
+        registration = (event_type, handler, attribute_filters)
+        self._subscriptions.append(registration)
+
+        def unsubscribe() -> None:
+            """Drop the registration if it is still present."""
+            if registration in self._subscriptions:
+                self._subscriptions.remove(registration)
+
+        return unsubscribe
+
+    async def emit(
+        self,
+        event_type: Any,
+        payload: Any = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> None:
+        """Deliver an event to matching subscribers, awaiting handlers."""
+        event = SimpleNamespace(
+            type=event_type, payload=payload, attributes=attributes or {}
+        )
+        for registered_type, handler, filters in list(self._subscriptions):
+            if registered_type != event_type:
+                continue
+            if filters and any(
+                event.attributes.get(key) != value for key, value in filters.items()
+            ):
+                continue
+            result = handler(event)
+            if isawaitable(result):
+                await result
+
+    async def wait_for(
+        self,
+        event_type: Any,
+        attribute_filters: dict[str, Any],
+        timeout: float,
+    ) -> Any:
+        """Wait for one matching event, or None when the timeout expires."""
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+
+        def resolve(event: Any) -> None:
+            """Resolve the waiter with the first matching event."""
+            if not future.done():
+                future.set_result(event)
+
+        unsubscribe = self.subscribe(
+            event_type, resolve, attribute_filters=attribute_filters
+        )
+        try:
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError:
+            return None
+        finally:
+            unsubscribe()
 
     async def ensure_contacts(self, follow: bool = True) -> bool:
         """Report the contact table unchanged; nothing syncs here."""

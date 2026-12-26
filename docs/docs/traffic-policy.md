@@ -54,9 +54,9 @@ All tracked nodes share one budget. If a lane is empty, the integration defers t
 
 | Lane | Burst capacity | Refill | One credit every | Poll reserve | Carries |
 |---|---|---|---|---|---|
-| Flood | 10 | 30 / hour | 2 minutes | 2 | Requests to a node with no known route, the first poll after a route reset, route healing, `send_channel_message`, `send_path_discovery`, adverts |
+| Flood | 10 | 30 / hour | 2 minutes | 2 | Requests to a node with no known route, the first poll after a route reset, route healing, `send_channel_message`, `send_message` with no known route or its flood fallback attempt, `send_path_discovery`, adverts |
 | Direct | 30 | 180 / hour | 20 seconds | 5 | Status, telemetry, login, neighbor pages and firmware queries over a known route |
-| Messages | 30 | 90 / hour | 40 seconds | 0 | `send_message`, `trace` and the message/CLI commands of `execute_command` over a known route |
+| Messages | 30 | 90 / hour | 40 seconds | 0 | `send_message` and its routed retries, `trace` and the message/CLI commands of `execute_command` over a known route |
 
 ```mermaid
 flowchart TB
@@ -98,7 +98,7 @@ Each request in this table uses one credit (or 0.25 credits on Direct/Messages w
 | Each neighbor page of a repeater | Flood or direct, from the route |
 | Route healing (up to 3 path discoveries) | Flood, one credit for the full burst |
 | `send_channel_message` | Flood |
-| `send_message`, `trace` | Messages if the contact has a known route, else Flood |
+| `send_message`, `trace` | Messages if the contact has a known route, else Flood. With `send_message` retries, each retry uses the lane of its attempt: Messages over the route, Flood for the flood fallback. |
 | **Add Repeater Station**: the login, then the firmware query | Flood or direct, from the route |
 | **Edit Repeater** save and the **Refresh firmware version** button: the login and the firmware query together | Flood or direct, from the route |
 | `execute_command`: mesh commands, for example `send_advert`, `send_msg` and `req_status` | Flood, messages, or from the route. See [CLI Command Reference: Traffic policy](cli-commands.md#traffic-policy). |
@@ -127,6 +127,8 @@ The integration cannot defer a **service call**. Service calls can use the reser
 ```
 Mesh traffic messages lane is empty; try again in 40 seconds
 ```
+
+For `send_message` with `max_attempts` above 1, each retry is checked before it is sent. If its lane is empty, the retries stop and the message ends as not acknowledged; the call does not raise. Only the first send fails with an error when its lane is empty. See [Send Message: Retries and flood fallback](services.md#retries-and-flood-fallback).
 
 ## When a node does not answer {#when-a-node-stops-answering}
 

@@ -4,6 +4,8 @@
     "Exclusive:pubkey_prefix": {"validator": "homeassistant.helpers.config_validation.string", "group": "target"},
     "Required:message": {"validator": "homeassistant.helpers.config_validation.string"},
     "Optional:entry_id": {"validator": "homeassistant.helpers.config_validation.string"},
+    "Optional:max_attempts": {"validator": {"All": [{"Coerce": "int"}, {"Range": [1, 3, true, true]}]}, "default": 1},
+    "Optional:flood_fallback": {"validator": "homeassistant.helpers.config_validation.boolean", "default": false},
     "type:Required": {"validator": {"Any": ["node_id", "pubkey_prefix"]}}
   }}},
   "send_channel_message": {"response": "none", "schema": {"required": false, "extra": 0, "fields": {
