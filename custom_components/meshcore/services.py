@@ -1,5 +1,6 @@
 """Services for the MeshCore integration."""
 import ast
+import asyncio
 import logging
 import random
 import re
@@ -23,6 +24,8 @@ from .const import (
     ATTR_CHANNEL_IDX,
     ATTR_COMMAND,
     ATTR_ENTRY_ID,
+    ATTR_FLOOD_FALLBACK,
+    ATTR_MAX_ATTEMPTS,
     ATTR_MESSAGE,
     ATTR_NODE_ID,
     ATTR_PUBKEY_PREFIX,
@@ -55,6 +58,7 @@ from .const import (
 )
 from .events import fire_cli_response, fire_message_sent, fire_send_failed, sanitize_event_data
 from .traffic import (
+    LANE_FLOOD,
     OP_ADVERT,
     OP_CHANNEL_MESSAGE,
     OP_LOGIN,
@@ -192,8 +196,181 @@ SEND_MESSAGE_SCHEMA = vol.Schema(
         vol.Exclusive(ATTR_PUBKEY_PREFIX, 'target'): cv.string,
         vol.Required(ATTR_MESSAGE): cv.string,
         vol.Optional(ATTR_ENTRY_ID): cv.string,
+        vol.Optional(ATTR_MAX_ATTEMPTS, default=1): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=3)
+        ),
+        vol.Optional(ATTR_FLOOD_FALLBACK, default=False): cv.boolean,
     }
 ).extend({vol.Required: vol.Any(ATTR_NODE_ID, ATTR_PUBKEY_PREFIX)})
+
+
+_MESSAGE_ROUTE_FIELDS: Final = ("out_path", "out_path_len", "out_path_hash_mode")
+_MESSAGE_RETRY_DELAY: Final = (0.4, 1.0)
+_NO_ROUTE_MAX_ATTEMPTS: Final = 2
+
+
+class _AckCollector:
+    """Watch ACK events across every attempt of one direct message."""
+
+    def __init__(self, api: Any) -> None:
+        """Subscribe before the first send so an early ACK is not lost."""
+        self._result: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self._pending: set[str] = set()
+        self._early: set[str] = set()
+        self._unsubscribe = api.subscribe(EventType.ACK, self._on_ack)
+
+    def _on_ack(self, event: Any) -> None:
+        """Resolve the wait when an ACK code from any attempt arrives."""
+        attributes = getattr(event, "attributes", None)
+        if not isinstance(attributes, dict):
+            return
+        code = attributes.get("code")
+        if not code:
+            return
+        code = str(code)
+        if code in self._pending:
+            if not self._result.done():
+                self._result.set_result(code)
+        else:
+            self._early.add(code)
+
+    def expect(self, code: str | None) -> None:
+        """Register one attempt's expected ACK code."""
+        if not code:
+            return
+        code = str(code)
+        if code in self._early and not self._result.done():
+            self._result.set_result(code)
+        else:
+            self._pending.add(code)
+
+    async def wait(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for any expected ACK."""
+        if not self._result.done():
+            await asyncio.wait({self._result}, timeout=max(0.0, timeout))
+        return self._result.done()
+
+    @property
+    def acknowledged(self) -> bool:
+        """Whether an ACK arrived, including outside a wait."""
+        return self._result.done()
+
+    @property
+    def resolved_code(self) -> str | None:
+        """The ACK code that resolved the wait, or None while it is pending."""
+        return self._result.result() if self._result.done() else None
+
+    def close(self) -> None:
+        """Drop the radio subscription."""
+        self._unsubscribe()
+
+
+def _message_ack_details(result: Any) -> tuple[str | None, float]:
+    """Return the expected ACK code and timeout from an accepted send."""
+    payload = getattr(result, "payload", None)
+    if not isinstance(payload, dict):
+        return None, 0.0
+    expected = payload.get("expected_ack")
+    if not expected:
+        return None, 0.0
+    if isinstance(expected, (bytes, bytearray)):
+        code = expected.hex()
+    else:
+        code = str(expected)
+    timeout_ms = payload.get("suggested_timeout", 10000)
+    try:
+        timeout = (float(timeout_ms) / 1000) * 1.2
+    except (TypeError, ValueError):
+        timeout = 12.0
+    return code, max(0.0, timeout)
+
+
+def _has_known_route(contact: dict[str, Any]) -> bool:
+    """Whether the contact has a route rather than flooding."""
+    try:
+        return int(contact.get("out_path_len", -1)) >= 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _path_reset_disabled_for_message(coordinator: Any, contact: dict[str, Any]) -> bool:
+    """Whether the matching tracked node has path resets switched off."""
+    public_key = str(contact.get("public_key") or "").lower()
+    if not public_key:
+        return False
+    for attribute in ("_tracked_repeaters", "_tracked_clients"):
+        records = getattr(coordinator, attribute, None)
+        if not isinstance(records, (list, tuple)):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            prefix = str(record.get("pubkey_prefix") or "").lower()
+            if prefix and (
+                public_key.startswith(prefix) or prefix.startswith(public_key)
+            ):
+                return bool(record.get("disable_path_reset", False))
+    return False
+
+
+async def _reset_message_route(api: Any, contact: dict[str, Any]) -> bool:
+    """Reset the contact route on the companion so the next send floods."""
+    try:
+        result = await api.exchange("reset_path", contact)
+    except Exception as ex:
+        _LOGGER.warning("Could not reset route for message retry: %s", ex)
+        return False
+    if not result or getattr(result, "type", None) == EventType.ERROR:
+        _LOGGER.warning(
+            "Companion refused route reset for message retry: %s",
+            getattr(result, "payload", None),
+        )
+        return False
+    contact["out_path"] = ""
+    contact["out_path_len"] = -1
+    return True
+
+
+async def _restore_message_route(
+    api: Any, contact: dict[str, Any], old_route: dict[str, Any]
+) -> None:
+    """Put a previous route back after a failed flood attempt.
+
+    A route learned during the flood attempt wins: leave it alone. If the
+    restore command itself fails, keep the contact in its flooded state so the
+    integration does not claim a route the companion no longer holds.
+    """
+    if _has_known_route(contact):
+        return
+    path = old_route.get("out_path")
+    if not isinstance(path, str):
+        path = "" if path is None else str(path)
+    mode = old_route.get("out_path_hash_mode")
+    if isinstance(mode, bool) or not isinstance(mode, int) or mode < 0:
+        mode = 0
+    old_len = old_route.get("out_path_len")
+    if isinstance(old_len, bool) or not isinstance(old_len, int) or old_len < -1:
+        old_len = len(path) // (2 * (mode + 1)) if path else 0
+    try:
+        result = await api.exchange(
+            "change_contact_path", contact, path, path_hash_mode=mode
+        )
+    except Exception as ex:
+        _LOGGER.warning("Could not restore previous message route: %s", ex)
+        result = None
+    if result and getattr(result, "type", None) != EventType.ERROR:
+        contact["out_path"] = path
+        contact["out_path_len"] = old_len
+        contact["out_path_hash_mode"] = mode
+    else:
+        if result is not None:
+            _LOGGER.warning(
+                "Companion refused route restore after failed flood: %s",
+                getattr(result, "payload", None),
+            )
+        contact["out_path"] = ""
+        contact["out_path_len"] = -1
+        contact["out_path_hash_mode"] = -1
 
 # Schema for send_channel_message service
 SEND_CHANNEL_MESSAGE_SCHEMA = vol.Schema(
@@ -524,6 +701,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             # Get the API from coordinator
             api = coordinator.api
             if api and api.connected:
+                collector: _AckCollector | None = None
                 try:
                     _LOGGER.debug(
                         "Sending message to %s: %s", target_identifier, message
@@ -585,9 +763,39 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                         )
                         raise
 
-                    result = await api.exchange("send_msg", contact, message)
+                    requested_attempts = int(call.data.get(ATTR_MAX_ATTEMPTS, 1))
+                    flood_fallback = bool(call.data.get(ATTR_FLOOD_FALLBACK, False))
+                    retrying = requested_attempts > 1
+                    start_timestamp = int(time.time())
+                    max_attempts = requested_attempts
+                    use_flood_fallback = False
+                    if retrying:
+                        known_route = _has_known_route(contact)
+                        if not known_route:
+                            max_attempts = min(max_attempts, _NO_ROUTE_MAX_ATTEMPTS)
+                        elif (
+                            flood_fallback
+                            and len(str(contact.get("public_key") or "")) >= 64
+                            and not _path_reset_disabled_for_message(coordinator, contact)
+                        ):
+                            use_flood_fallback = True
+                        collector = _AckCollector(api)
+
+                    if retrying:
+                        result = await api.exchange(
+                            "send_msg",
+                            contact,
+                            message,
+                            timestamp=start_timestamp,
+                            attempt=0,
+                        )
+                    else:
+                        result = await api.exchange("send_msg", contact, message)
 
                     if result.type == EventType.ERROR:
+                        if collector is not None:
+                            collector.close()
+                            collector = None
                         _LOGGER.warning(
                             "Failed to send message to %s: %s", target_identifier, result.payload
                         )
@@ -632,64 +840,255 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                             },
                         )
 
-                        # Bind every loop-scoped value this background task reads
-                        # by value at task-creation time. Without this, the deferred
-                        # task reads the loop variables when it *executes* (~0.5-1s
-                        # later, after the ACK), by which point the
-                        # ``for config_entry_id, ...`` loop may have advanced past
-                        # the sending coordinator to a trailing non-coordinator key,
-                        # corrupting ``device``.
-                        async def _wait_for_ack_and_notify(
-                            entry=coordinator.config_entry,
-                            api=api,
-                            result=result,
-                            display_name=display_name,
-                            sent=sent,
-                        ):
-                            """Background: wait for ACK then fire delivery event."""
-                            ack_received = False
-                            try:
-                                expected_ack = result.payload.get("expected_ack")
-                                suggested_timeout = result.payload.get("suggested_timeout", 10000)
-                                if expected_ack:
-                                    ack_code = expected_ack.hex() if isinstance(expected_ack, bytes) else str(expected_ack)
-                                    ack_timeout = (suggested_timeout / 1000) * 1.2
-                                    _LOGGER.debug(
-                                        "Waiting for ACK (code=%s, timeout=%.1fs) for message to %s",
-                                        ack_code[:8], ack_timeout, display_name
-                                    )
-                                    ack_event = await api.wait_for(
-                                        EventType.ACK,
-                                        {"code": ack_code},
-                                        ack_timeout,
-                                    )
-                                    ack_received = ack_event is not None
-                                    if ack_received:
-                                        _LOGGER.info("ACK received for message to %s", display_name)
-                                    else:
+                        if retrying:
+                            # Bind every loop-scoped value this background task
+                            # reads by value at task-creation time, as in the
+                            # single-attempt path below.
+                            async def _wait_and_retry(
+                                entry=coordinator.config_entry,
+                                api=api,
+                                coordinator=coordinator,
+                                contact=contact,
+                                message=message,
+                                result=result,
+                                collector=collector,
+                                display_name=display_name,
+                                sent=sent,
+                                send_timestamp=start_timestamp,
+                                max_attempts=max_attempts,
+                                use_flood_fallback=use_flood_fallback,
+                            ):
+                                """Background: wait for ACK, retry, then fire final event."""
+                                acked = False
+                                attempts = 1
+                                old_route = None
+                                reset_done = False
+                                flood_attempt = False
+                                flood_acked = False
+                                restored = False
+                                current = result
+                                try:
+                                    while True:
+                                        ack_code, ack_timeout = _message_ack_details(current)
+                                        if not ack_code:
+                                            break
+                                        collector.expect(ack_code)
+                                        if await collector.wait(ack_timeout):
+                                            acked = True
+                                            if (
+                                                flood_attempt
+                                                and collector.resolved_code == ack_code
+                                            ):
+                                                flood_acked = True
+                                            _LOGGER.info(
+                                                "ACK received for message to %s", display_name
+                                            )
+                                            break
                                         _LOGGER.info("ACK timeout for message to %s", display_name)
-                            except Exception as ack_ex:
-                                _LOGGER.debug("Error waiting for ACK: %s", ack_ex)
+                                        if attempts >= max_attempts:
+                                            break
+                                        if collector.acknowledged:
+                                            acked = True
+                                            break
+                                        next_attempt = attempts
+                                        flood_attempt = (
+                                            use_flood_fallback
+                                            and next_attempt == max_attempts - 1
+                                        )
+                                        lane = (
+                                            LANE_FLOOD
+                                            if flood_attempt
+                                            else classify_lane(OP_MESSAGE, contact)
+                                        )
+                                        if flood_attempt:
+                                            if not coordinator.has_interactive_budget(
+                                                lane, contact
+                                            ):
+                                                _LOGGER.info(
+                                                    "Stopping retries for message to %s: %s lane empty",
+                                                    display_name,
+                                                    lane,
+                                                )
+                                                break
+                                            old_route = {
+                                                field: contact.get(field)
+                                                for field in _MESSAGE_ROUTE_FIELDS
+                                            }
+                                            if not await _reset_message_route(api, contact):
+                                                await _restore_message_route(
+                                                    api, contact, old_route
+                                                )
+                                                old_route = None
+                                                restored = True
+                                                break
+                                            reset_done = True
+                                            if collector.acknowledged:
+                                                acked = True
+                                                break
+                                            if coordinator.check_interactive_budget(
+                                                lane, contact
+                                            ):
+                                                _LOGGER.info(
+                                                    "Stopping retries for message to %s: %s lane empty",
+                                                    display_name,
+                                                    lane,
+                                                )
+                                                await _restore_message_route(
+                                                    api, contact, old_route
+                                                )
+                                                restored = True
+                                                break
+                                        elif coordinator.check_interactive_budget(lane, contact):
+                                            _LOGGER.info(
+                                                "Stopping retries for message to %s: %s lane empty",
+                                                display_name,
+                                                lane,
+                                            )
+                                            break
+                                        await asyncio.sleep(random.uniform(*_MESSAGE_RETRY_DELAY))
+                                        if collector.acknowledged:
+                                            acked = True
+                                            break
+                                        _LOGGER.info(
+                                            "Retry %d of %d for message to %s",
+                                            next_attempt + 1,
+                                            max_attempts,
+                                            display_name,
+                                        )
+                                        try:
+                                            next_result = await api.exchange(
+                                                "send_msg",
+                                                contact,
+                                                message,
+                                                timestamp=send_timestamp,
+                                                attempt=next_attempt,
+                                            )
+                                        except Exception as ex:
+                                            _LOGGER.warning(
+                                                "Retry for message to %s failed: %s",
+                                                display_name,
+                                                ex,
+                                            )
+                                            break
+                                        if (
+                                            not next_result
+                                            or getattr(next_result, "type", None)
+                                            == EventType.ERROR
+                                        ):
+                                            _LOGGER.warning(
+                                                "Companion refused retry for message to %s: %s",
+                                                display_name,
+                                                getattr(next_result, "payload", None),
+                                            )
+                                            break
+                                        current = next_result
+                                        attempts += 1
+                                except asyncio.CancelledError:
+                                    if reset_done and not flood_acked:
+                                        await _restore_message_route(
+                                            api, contact, old_route or {}
+                                        )
+                                        restored = True
+                                    raise
+                                except Exception as ex:
+                                    _LOGGER.debug(
+                                        "Error retrying message to %s: %s", display_name, ex
+                                    )
+                                finally:
+                                    collector.close()
+                                    # Restore the old route unless the flood
+                                    # attempt itself was acknowledged or a new
+                                    # route was learned meanwhile.
+                                    if (
+                                        reset_done
+                                        and not restored
+                                        and not flood_acked
+                                    ):
+                                        await _restore_message_route(
+                                            api, contact, old_route or {}
+                                        )
 
-                            fire_message_sent(
-                                hass,
-                                entry,
-                                {
-                                    **sent,
-                                    "timestamp": int(time.time()),
-                                    "ack_received": ack_received,
-                                },
+                                fire_message_sent(
+                                    hass,
+                                    entry,
+                                    {
+                                        **sent,
+                                        "timestamp": int(time.time()),
+                                        "ack_received": acked,
+                                        "attempts": attempts,
+                                    },
+                                )
+
+                            # Retain the task reference (HA-native; ties it to the event
+                            # loop so it cannot be GC'd before the ACK resolves).
+                            hass.async_create_background_task(
+                                _wait_and_retry(),
+                                name=f"{DOMAIN}_ack_{send_id}",
                             )
+                            collector = None
+                        else:
+                            # Bind every loop-scoped value this background task reads
+                            # by value at task-creation time. Without this, the deferred
+                            # task reads the loop variables when it *executes* (~0.5-1s
+                            # later, after the ACK), by which point the
+                            # ``for config_entry_id, ...`` loop may have advanced past
+                            # the sending coordinator to a trailing non-coordinator key,
+                            # corrupting ``device``.
+                            async def _wait_for_ack_and_notify(
+                                entry=coordinator.config_entry,
+                                api=api,
+                                result=result,
+                                display_name=display_name,
+                                sent=sent,
+                            ):
+                                """Background: wait for ACK then fire delivery event."""
+                                ack_received = False
+                                try:
+                                    expected_ack = result.payload.get("expected_ack")
+                                    suggested_timeout = result.payload.get("suggested_timeout", 10000)
+                                    if expected_ack:
+                                        ack_code = expected_ack.hex() if isinstance(expected_ack, bytes) else str(expected_ack)
+                                        ack_timeout = (suggested_timeout / 1000) * 1.2
+                                        _LOGGER.debug(
+                                            "Waiting for ACK (code=%s, timeout=%.1fs) for message to %s",
+                                            ack_code[:8], ack_timeout, display_name
+                                        )
+                                        ack_event = await api.wait_for(
+                                            EventType.ACK,
+                                            {"code": ack_code},
+                                            ack_timeout,
+                                        )
+                                        ack_received = ack_event is not None
+                                        if ack_received:
+                                            _LOGGER.info("ACK received for message to %s", display_name)
+                                        else:
+                                            _LOGGER.info("ACK timeout for message to %s", display_name)
+                                except Exception as ack_ex:
+                                    _LOGGER.debug("Error waiting for ACK: %s", ack_ex)
 
-                        # Retain the task reference (HA-native; ties it to the event
-                        # loop so it cannot be GC'd before the ACK resolves).
-                        hass.async_create_background_task(
-                            _wait_for_ack_and_notify(),
-                            name=f"{DOMAIN}_ack_{send_id}",
-                        )
+                                fire_message_sent(
+                                    hass,
+                                    entry,
+                                    {
+                                        **sent,
+                                        "timestamp": int(time.time()),
+                                        "ack_received": ack_received,
+                                    },
+                                )
+
+                            # Retain the task reference (HA-native; ties it to the event
+                            # loop so it cannot be GC'd before the ACK resolves).
+                            hass.async_create_background_task(
+                                _wait_for_ack_and_notify(),
+                                name=f"{DOMAIN}_ack_{send_id}",
+                            )
                 except HomeAssistantError:
+                    if collector is not None:
+                        collector.close()
                     raise
                 except Exception as ex:
+                    if collector is not None:
+                        collector.close()
                     _LOGGER.error(
                         "Error sending message to %s: %s", target_identifier, ex
                     )

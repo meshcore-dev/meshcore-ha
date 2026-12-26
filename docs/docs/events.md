@@ -80,6 +80,7 @@ sequenceDiagram
 
 - The timeout is 1.2 times the `suggested_timeout` of the companion, or 12 seconds if the companion reports no value.
 - If the companion reports no expected ACK code, the integration does not wait, and `ack_received` is `false`.
+- With `max_attempts` above 1, the background task retries after ACK timeouts as described in [Send Message: Retries and flood fallback](services.md#retries-and-flood-fallback). The progressive event is still fired once, after the first send is accepted. The final event fires once after the last attempt and also carries `attempts`.
 - The logbook entry appears after the wait ends.
 
 ### Outgoing channel message
@@ -218,6 +219,7 @@ The integration fires this event after the ACK wait ends.
 | `message_type` | string | `"direct"` |
 | `send_id` | string | 8 hex characters. The same value is on the `meshcore_message_sent` events of this send. |
 | `ack_received` | boolean | `true` when the recipient acknowledged the message before the timeout |
+| `attempts` | integer | Retry calls only (`max_attempts` above 1): the number of sends that the companion accepted (1 to 3) |
 
 ### Outgoing channel message fields
 
@@ -298,13 +300,16 @@ The integration fires `meshcore_message_sent` when the companion accepts a messa
 | `timestamp` | integer | Always | Unix seconds when the event fired |
 | `send_id` | string | Always | 8 hex characters |
 | `contact_public_key` | string | Direct only | The full public key of the recipient |
-| `ack_received` | boolean | Direct only | `false` on the first event. The ACK result on the second event. |
+| `ack_received` | boolean | Direct only | `false` on the first event. The ACK result after all attempts on the second event. |
+| `attempts` | integer | Direct, final event of a retry call only (`max_attempts` above 1) | Number of sends that the companion accepted. A refused retry is not counted. |
 | `progressive` | boolean | Direct, first event only | `true` |
 | `channel_idx` | integer | Channel only | The channel index |
 | `send_timestamp` | integer | Channel only | The timestamp that the companion used for the packet |
 | `scope` | string or null | Channel only | The flood scope of the service call |
 | `truncated` | boolean | Channel only | `true` when `truncate` was set and the text was over the byte budget |
 | `entry_id`, `device_id` | string | Always | See [Which companion fired the event](#which-companion-fired-the-event) |
+
+With `max_attempts` above 1, retries do not fire extra `meshcore_message_sent`, `meshcore_message` or `meshcore_delivery_update` events. All attempts share one `send_id`, and the final events fire once after the last attempt. The final `meshcore_message` and `meshcore_delivery_update` events also carry `attempts`. When the companion refuses a retry, the retries stop and the final events report `ack_received: false` and the accepted attempt count; `meshcore_message_send_failed` fires only when the initial send does not leave the companion.
 
 ## meshcore_message_send_failed
 
