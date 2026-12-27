@@ -665,6 +665,16 @@ class MeshCoreTelemetrySensor(CoordinatorEntity, SensorEntity):
         field_suffix = f"_{self.field}" if self.field else ""
         return f"{self.pubkey_prefix}_{self.channel}_{self.lpp_type}{field_suffix}"
 
+    def _write_state_if_added(self) -> None:
+        """Write state only after Home Assistant has attached the entity.
+
+        A telemetry burst can overtake ``async_add_entities``. Before the
+        platform adds the entity, ``hass`` is None and writing state raises;
+        the value is kept and Home Assistant reads it when the entity is added.
+        """
+        if self.hass is not None:
+            self.async_write_ha_state()
+
     def update_from_telemetry(self, lpp_data: list, update_state: bool = True):
         """Update sensor value from telemetry data."""
         for channel_data in lpp_data:
@@ -682,7 +692,7 @@ class MeshCoreTelemetrySensor(CoordinatorEntity, SensorEntity):
 
                 # Update Home Assistant state only if requested
                 if update_state:
-                    self.async_write_ha_state()
+                    self._write_state_if_added()
                 break
 
     @property
@@ -758,7 +768,7 @@ class MeshCoreBatteryPercentageSensor(MeshCoreTelemetrySensor):
 
                     # Update Home Assistant state only if requested
                     if update_state:
-                        self.async_write_ha_state()
+                        self._write_state_if_added()
                 break
 
     @property
