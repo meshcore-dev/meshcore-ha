@@ -147,7 +147,7 @@ card:
   default_zoom: 15
 ```
 
-A contact with an advertised coordinate of 0 has no `latitude` or `longitude` attribute and does not show on the map.
+A contact with an advertised coordinate of 0 or a position out of range has no `latitude` or `longitude` attribute and does not show on the map.
 
 ## Contact lists
 

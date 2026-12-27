@@ -25,6 +25,7 @@ from .utils import (
     extract_pubkey_hex,
     format_entity_id,
     get_device_model,
+    is_valid_position,
     sanitize_name,
     telemetry_pubkey_prefix,
     via_companion,
@@ -84,6 +85,12 @@ class DeviceTrackerManager:
         
         if not isinstance(gps_value, dict) or "latitude" not in gps_value or "longitude" not in gps_value:
             _LOGGER.warning(f"Invalid GPS data format: {gps_value}")
+            return
+
+        # An LPP coordinate decodes to anything up to +/-838.8607, and one
+        # out-of-range position breaks the Home Assistant map card.
+        if not is_valid_position(gps_value["latitude"], gps_value["longitude"]):
+            _LOGGER.debug("Ignoring out-of-range GPS position from %s: %s", pubkey_prefix, gps_value)
             return
             
         tracker_key = f"{pubkey_prefix}_gps"

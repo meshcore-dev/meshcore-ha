@@ -41,6 +41,7 @@ from .logbook import handle_outgoing_message
 from .utils import (
     extract_channel_idx,
     format_entity_id,
+    is_valid_position,
     sanitize_name,
 )
 
@@ -763,10 +764,15 @@ class MeshCoreContactDiagnosticBinarySensor(CoordinatorEntity, BinarySensorEntit
             
         attributes = {}
         
-        if self._contact_data.get("adv_lat") and self._contact_data.get("adv_lat") != 0:
-            attributes["latitude"] = self._contact_data["adv_lat"]
-        if self._contact_data.get("adv_lon") and self._contact_data.get("adv_lon") != 0:
-            attributes["longitude"] = self._contact_data["adv_lon"]
+        # One out-of-range position makes the Home Assistant map card fail for
+        # every entity on it. The raw adv_lat/adv_lon are still exposed below.
+        adv_lat = self._contact_data.get("adv_lat") or 0
+        adv_lon = self._contact_data.get("adv_lon") or 0
+        if is_valid_position(adv_lat, adv_lon):
+            if adv_lat != 0:
+                attributes["latitude"] = adv_lat
+            if adv_lon != 0:
+                attributes["longitude"] = adv_lon
         
         # Add all contact properties as attributes
         for key, value in self._contact_data.items():

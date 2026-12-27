@@ -200,6 +200,19 @@ def extract_channel_idx(entity_key: str) -> int:
     return 0  # Default to channel 0 on error
 
 
+def is_valid_position(latitude: Any, longitude: Any) -> bool:
+    """Return True if both coordinates are numbers within the valid range.
+
+    Adverts carry each coordinate as an int32 in millionths of a degree, so a
+    misconfigured node can advertise anything up to +/-2147.483647.
+    """
+    try:
+        # NaN fails both comparisons
+        return -90 <= float(latitude) <= 90 and -180 <= float(longitude) <= 180
+    except (TypeError, ValueError):
+        return False
+
+
 def calculate_battery_percentage(voltage_mv: float | None) -> float | None:
     """Calculate battery percentage using generic battery discharge curve.
 
