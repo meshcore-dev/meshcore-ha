@@ -84,7 +84,7 @@ The entity shows all fields of the contact record, plus fields that the integrat
 | `out_path` | The route as hop hashes in hex. Empty if there is no route. |
 | `last_advert`, `last_advert_formatted` | Time of the last advert, from the clock of the advertising node. Unix time and ISO 8601. |
 | `lastmod` | Unix time of the last change to the record, from the companion clock. |
-| `latitude`, `longitude` | Advertised location. Only if the node sends a location. |
+| `latitude`, `longitude` | Advertised location. Only if the node sends a valid location. |
 | `adv_path`, `adv_path_len`, `adv_path_time` | The route, hop count and timestamp of the last advert. Absent until the integration gets an advert route after it starts. |
 | `entity_picture` | The icon of the node type. Green when the last advert is less than 12 hours old. Absent for an unknown node type. |
 
