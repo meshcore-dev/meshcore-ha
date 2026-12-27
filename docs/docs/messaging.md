@@ -77,7 +77,7 @@ The integration writes each `meshcore_message` event to the logbook of the messa
 | Channel | `<channel> sender: message` |
 | Direct | `sender: message` |
 
-- For an outgoing message, the sender is the companion name that the entry stored at setup or at the last reconfigure. The logbook does not show the recipient.
+- For an outgoing message, the sender is the companion name that the entry stored at setup, at the last reconfigure or when the public key last changed. The logbook does not show the recipient.
 - A sender that is not a contact shows as `Unknown` (channel) or `Unknown (<pk6>)` (direct), for example `Unknown (def456)`.
 - A channel slot with an empty name shows as `public` for channel 0, and as its index for other channels. This applies to incoming and outgoing messages.
 

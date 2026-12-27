@@ -209,7 +209,7 @@ The integration fires this event after the ACK wait ends.
 | Field | Type | Description |
 |---|---|---|
 | `message` | string | The text that was sent |
-| `sender_name` | string or null | The companion name that the entry stored at setup or at the last reconfigure |
+| `sender_name` | string or null | The companion name that the entry stored at setup, at the last reconfigure or when the public key last changed |
 | `receiver_name` | string or null | The name of the recipient contact |
 | `pubkey_prefix` | string | The first 12 hex characters of the public key of the recipient |
 | `entity_id` | string | `binary_sensor.meshcore_<pk6>_<node pk6>_messages` |
@@ -226,7 +226,7 @@ The integration fires this event immediately after the companion accepts the mes
 | Field | Type | Description |
 |---|---|---|
 | `message` | string | The text that was sent |
-| `sender_name` | string or null | The companion name that the entry stored at setup or at the last reconfigure |
+| `sender_name` | string or null | The companion name that the entry stored at setup, at the last reconfigure or when the public key last changed |
 | `channel` | string | The channel name on the companion. `""` for a slot with an empty name. |
 | `channel_idx` | integer | The channel index |
 | `entity_id` | string | `binary_sensor.meshcore_<pk6>_ch_<channel_idx>_messages` |

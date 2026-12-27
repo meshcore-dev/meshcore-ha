@@ -19,6 +19,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.typing import UNDEFINED, UndefinedType
 
 from meshcore.events import EventType
 
@@ -254,7 +255,9 @@ def _migrate_entity_ids(
 
         needs_update = False
         new_entity_id = entity.entity_id
-        new_unique_id = entity.unique_id
+        # Left out unless it changes: Home Assistant 2026.10 rejects an
+        # entity's current unique_id as already in use.
+        new_unique_id: str | UndefinedType = UNDEFINED
 
         # Migrate entity_id if it contains the old pubkey prefix
         if old_pattern in entity.entity_id:
@@ -499,6 +502,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     try:
+        # One-time migration: remove device name from unique_ids. Runs before
+        # a key change can replace the stored name that it removes.
+        _migrate_unique_ids_remove_name(hass, entry)
+
         # --- Public key change detection and entity migration ---
         # After connecting, the API caches SELF_INFO (including public_key) via send_appstart().
         # Compare the live key to what's stored in config_entry to detect key changes.
@@ -516,9 +523,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             new_prefix = live_pubkey[:6]
             _migrate_entity_ids(hass, entry, old_prefix, new_prefix)
 
-            # Update config entry with new pubkey so coordinator picks it up
+            # Update config entry with new pubkey and name so coordinator picks them up
             new_data = dict(entry.data)
             new_data[CONF_PUBKEY] = live_pubkey
+            if api.node_name:
+                new_data[CONF_NAME] = api.node_name
             hass.config_entries.async_update_entry(
                 entry, data=new_data, unique_id=_adopted_unique_id(hass, entry, live_pubkey)
             )
@@ -546,8 +555,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             _LOGGER.info("Stored initial public key: %s...", live_pubkey[:12])
 
-        # One-time migration: remove device name from unique_ids
-        _migrate_unique_ids_remove_name(hass, entry)
         # One-time migration: scope contact-diagnostic unique_ids by
         # entry_id so multi-entry installs don't collide on shared mesh
         # contacts (F-U1). Idempotent.
