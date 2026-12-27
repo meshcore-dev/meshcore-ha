@@ -23,6 +23,13 @@ send_message:
       example: "Hello from Home Assistant!"
       selector:
         text:
+    message_id:
+      name: Message ID
+      description: Optional ID echoed on both meshcore_message_sent events. The ID stays in Home Assistant.
+      required: false
+      example: "order-42"
+      selector:
+        text:
     entry_id:
       name: Config Entry ID
       description: The entry ID of the companion to use. If you have more than one MeshCore entry, always set it. Without it, some actions use the first entry and others refuse the call.

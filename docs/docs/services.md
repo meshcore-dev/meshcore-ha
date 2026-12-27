@@ -86,6 +86,7 @@ Sends a direct message to one contact on the companion.
 | `node_id` | string | One of `node_id` or `pubkey_prefix` | The advertised name of the contact. Exact match, not case-sensitive. |
 | `pubkey_prefix` | string | One of `node_id` or `pubkey_prefix` | The start of the public key of the contact. Not case-sensitive. |
 | `message` | string | Yes | The message text |
+| `message_id` | string or integer | No | Your own ID for matching the two `meshcore_message_sent` events to this call. Strings must be 1 to 128 characters long. |
 | `entry_id` | string | No | See [Select the entry](#select-the-entry) |
 
 - Set `node_id` or `pubkey_prefix`, not both. If you set neither, the call fails and no event fires.
@@ -97,7 +98,10 @@ action: meshcore.send_message
 data:
   pubkey_prefix: "def456abc012"
   message: "Hello from Home Assistant"
+  message_id: "order-42"
 ```
+
+Home Assistant keeps `message_id` local. It takes no space in the radio message. The integration still generates a separate `send_id` for each send. If you need leading zeros, quote the ID as a string.
 
 The service returns when the companion accepts the message. It does not wait for the acknowledgement (ACK). The ACK wait is 1.2 times the timeout that the companion suggests, or 12 seconds if the companion gives no value. For the events that follow, see [Message event order](events.md#message-event-order).
 

@@ -394,6 +394,52 @@ async def test_service_event_contracts(
     _assert_additive(events["meshcore_cli_response"], "meshcore_cli_response", device_id)
 
 
+@pytest.mark.parametrize(("message_id", "acked"), [("0007", True), (0, False)])
+async def test_direct_message_id(
+    hass: HomeAssistant,
+    runtime: SimpleNamespace,
+    events: dict,
+    message_id: str | int,
+    acked: bool,
+) -> None:
+    """Both sent events echo the caller's ID while the radio gets only the text."""
+    await async_setup_services(hass)
+    prefix = "bbbbbbbbbbbb"
+    contact = runtime.radio.get_contact_by_key_prefix(prefix)
+    key = runtime.radio.key("send_msg", contact, "Hello")
+    runtime.radio.script[key] = Event(EventType.MSG_SENT, {"expected_ack": "1234"})
+    ack = Event(EventType.ACK, {"code": "1234"}) if acked else None
+    with patch.object(runtime.api, "wait_for", return_value=ack):
+        await hass.services.async_call(
+            DOMAIN,
+            "send_message",
+            {"pubkey_prefix": prefix, "message": "Hello", "message_id": message_id},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+    assert runtime.radio.calls.count(key) == 1
+    initial, final = events["meshcore_message_sent"]
+    assert initial["progressive"] is True
+    assert final["ack_received"] is acked
+    for payload in (initial, final):
+        _assert_contract(payload["message_id"], message_id)
+        assert payload["send_id"] == "12345678"
+
+
+@pytest.mark.parametrize("message_id", ["", "x" * 129, True, 1.5, None])
+async def test_invalid_direct_message_id(hass: HomeAssistant, message_id: Any) -> None:
+    """Reject invalid IDs before sending."""
+    await async_setup_services(hass)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "send_message",
+            {"pubkey_prefix": "bbbbbbbbbbbb", "message": "Hello", "message_id": message_id},
+            blocking=True,
+        )
+
+
 async def test_message_optional_fields_and_fallbacks(
     hass: HomeAssistant,
     runtime: SimpleNamespace,

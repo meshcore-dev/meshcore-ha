@@ -3,6 +3,7 @@
     "Exclusive:node_id": {"validator": "homeassistant.helpers.config_validation.string", "group": "target"},
     "Exclusive:pubkey_prefix": {"validator": "homeassistant.helpers.config_validation.string", "group": "target"},
     "Required:message": {"validator": "homeassistant.helpers.config_validation.string"},
+    "Optional:message_id": {"validator": "custom_components.meshcore.services._validate_message_id"},
     "Optional:entry_id": {"validator": "homeassistant.helpers.config_validation.string"},
     "type:Required": {"validator": {"Any": ["node_id", "pubkey_prefix"]}}
   }}},

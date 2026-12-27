@@ -389,6 +389,10 @@
           "name": "Node ID",
           "description": "The ID of the node to send the message to"
         },
+        "message_id": {
+          "name": "Message ID",
+          "description": "Optional ID echoed on both meshcore_message_sent events. The ID stays in Home Assistant."
+        },
         "message": {
           "name": "Message",
           "description": "The message text to send"

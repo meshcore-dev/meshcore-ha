@@ -24,6 +24,7 @@ from .const import (
     ATTR_COMMAND,
     ATTR_ENTRY_ID,
     ATTR_MESSAGE,
+    ATTR_MESSAGE_ID,
     ATTR_NODE_ID,
     ATTR_PUBKEY_PREFIX,
     ATTR_RECORD_TO_CONSOLE,
@@ -185,12 +186,20 @@ def _mesh_routing(command_name: str) -> tuple[bool, bool]:
     return waits_remote or command_name in _MESH_LEASE_COMMANDS, waits_remote
 
 
+def _validate_message_id(value: Any) -> str | int:
+    """Keep the caller's ID type, including leading zeros on string IDs."""
+    if type(value) is int or (isinstance(value, str) and 1 <= len(value) <= 128):
+        return value
+    raise vol.Invalid("message_id must be an integer or a string of 1 to 128 characters")
+
+
 # Schema for send_message service with either node_id or pubkey_prefix required
 SEND_MESSAGE_SCHEMA = vol.Schema(
     {
         vol.Exclusive(ATTR_NODE_ID, 'target'): cv.string,
         vol.Exclusive(ATTR_PUBKEY_PREFIX, 'target'): cv.string,
         vol.Required(ATTR_MESSAGE): cv.string,
+        vol.Optional(ATTR_MESSAGE_ID): _validate_message_id,
         vol.Optional(ATTR_ENTRY_ID): cv.string,
     }
 ).extend({vol.Required: vol.Any(ATTR_NODE_ID, ATTR_PUBKEY_PREFIX)})
@@ -616,6 +625,9 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                             "contact_public_key": pubkey,
                             "send_id": send_id,
                         }
+                        # Both sent events share this payload. The ID stays off the radio.
+                        if ATTR_MESSAGE_ID in call.data:
+                            sent[ATTR_MESSAGE_ID] = call.data[ATTR_MESSAGE_ID]
 
                         # The radio has taken the message: say so now rather
                         # than after the ACK wait, which may last ten seconds

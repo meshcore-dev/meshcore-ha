@@ -297,6 +297,7 @@ The integration fires `meshcore_message_sent` when the companion accepts a messa
 | `receiver` | string or null | Always | Direct: the name of the recipient contact, or `null`. Channel: `"channel_<channel_idx>"`. |
 | `timestamp` | integer | Always | Unix seconds when the event fired |
 | `send_id` | string | Always | 8 hex characters |
+| `message_id` | string or integer | Direct only, when supplied | Both events carry the value and type passed to `send_message`, even if the ACK times out. |
 | `contact_public_key` | string | Direct only | The full public key of the recipient |
 | `ack_received` | boolean | Direct only | `false` on the first event. The ACK result on the second event. |
 | `progressive` | boolean | Direct, first event only | `true` |

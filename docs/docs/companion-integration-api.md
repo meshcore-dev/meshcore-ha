@@ -56,6 +56,7 @@ An integration can rely on these rules. See also [Events: Message event order](e
 - On `meshcore_cli_response`, `entry_id` is the entry that the caller named. `resolved_entry_id` is the entry that ran the command.
 - The `timestamp` format is different for each event. See [Events: Timestamps](events.md#timestamps).
 - All events of one outgoing message carry the same `send_id`.
+- If the caller supplies a `message_id` to `send_message`, both `meshcore_message_sent` events echo it. Use `send_id` to match the later logbook and delivery events.
 - A direct message fires `meshcore_message_sent` two times, then `meshcore_message`, then one `meshcore_delivery_update` with `progressive: false`.
 - A channel message fires `meshcore_message_sent`, then `meshcore_message`, then 4 to 20 delivery updates. Only the last update has `progressive: false`. If `meshcore_message` has `collecting: false`, no update follows.
 - A delivery update for an incoming channel message has `progressive: true` and no `send_id`. No final update follows.
@@ -135,7 +136,7 @@ For a service that returns data, pass `return_response=True` (Python) or `return
 
 | Service | Fields | Response | Stability |
 |---|---|---|---|
-| `meshcore.send_message` | `message`, and `node_id` or `pubkey_prefix` (one of the two) | none | stable |
+| `meshcore.send_message` | `message`, either `node_id` or `pubkey_prefix`, and optional `message_id` | none | stable |
 | `meshcore.send_channel_message` | `channel_idx`, `message`, `scope` (optional) | none | stable |
 | `meshcore.get_contacts` | none | `{"contacts": [...]}` | stable |
 | `meshcore.get_discovered_contact` | `pubkey_prefix` (2 characters minimum) | `{"contact": {...}}` | stable |
