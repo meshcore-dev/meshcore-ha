@@ -572,6 +572,8 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             previous = self._contacts.get(public_key[:12], {})
             if contact.get("lastmod", 0) > previous.get("lastmod", 0):
                 self.rearm_heard_node(public_key)
+            if public_key and contact != previous:
+                self.mark_contact_dirty(public_key)
         self._contacts = {
             contact["public_key"][:12]: dict(contact)
             for contact in self.api.contacts.values()
