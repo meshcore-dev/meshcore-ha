@@ -1329,36 +1329,50 @@ class MeshCoreCompanionPrefixSensor(CoordinatorEntity, SensorEntity):
         self._attr_name = "Companion Prefix"
         self._attr_icon = "mdi:routes"
         self._full_key = coordinator.pubkey or ""
-        # path_hash_mode: 0 = 1 byte, 1 = 2 bytes, 2 = 3 bytes
-        # Default to 0 (1 byte) for firmware versions that don't report it
+        # path_hash_mode: 0 = 1 byte, 1 = 2 bytes, 2 = 3 bytes.
+        # The firmware reports it in DEVICE_INFO, not SELF_INFO; default to
+        # 0 (1 byte) for firmware versions that don't report it.
         self._path_hash_mode = 0
+        self._seed_path_hash_mode()
 
-        # Try to read initial path_hash_mode from cached SELF_INFO
-        if coordinator.api.self_info:
-            self._path_hash_mode = coordinator.api.self_info.get("path_hash_mode", 0)
+    def _seed_path_hash_mode(self) -> None:
+        """Read the latest path_hash_mode cached from DEVICE_INFO, if any."""
+        device_info = getattr(self.coordinator.api, "device_info", None)
+        if isinstance(device_info, dict):
+            mode = device_info.get("path_hash_mode")
+            if isinstance(mode, int):
+                self._path_hash_mode = mode
 
     async def async_added_to_hass(self) -> None:
-        """Track SELF_INFO for live key and path-hash-mode changes."""
+        """Track SELF_INFO for live key changes and DEVICE_INFO for the path-hash mode."""
         await super().async_added_to_hass()
+        self._seed_path_hash_mode()
 
         def update_from_self_info(event: Event):
             if self.hass is None:
                 return
-            changed = False
             new_key = event.payload.get("public_key")
             if new_key and new_key != self._full_key:
                 self._full_key = new_key
-                changed = True
-            new_mode = event.payload.get("path_hash_mode")
-            if new_mode is not None and new_mode != self._path_hash_mode:
-                self._path_hash_mode = new_mode
-                changed = True
-            if changed:
                 self.async_write_ha_state()
 
         self.async_on_remove(
             self.coordinator.api.subscribe(
                 EventType.SELF_INFO, update_from_self_info
+            )
+        )
+
+        def update_from_device_info(event: Event):
+            if self.hass is None:
+                return
+            new_mode = event.payload.get("path_hash_mode")
+            if new_mode is not None and new_mode != self._path_hash_mode:
+                self._path_hash_mode = new_mode
+                self.async_write_ha_state()
+
+        self.async_on_remove(
+            self.coordinator.api.subscribe(
+                EventType.DEVICE_INFO, update_from_device_info
             )
         )
 

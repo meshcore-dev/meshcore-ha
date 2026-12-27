@@ -110,6 +110,7 @@ class RadioSession(MeshCommands):
         self.tcp_host = tcp_host
         self.tcp_port = tcp_port
         self.self_info: dict[str, Any] = {}
+        self.device_info: dict[str, Any] = {}
 
         self._mesh_core: MeshCore | None = None
         self._carried_contacts: dict[str, dict[str, Any]] = {}
@@ -418,6 +419,10 @@ class RadioSession(MeshCommands):
         if not mesh_core.is_connected:
             self._link_lost("command completed on a closed link")
             raise RadioUnavailable("MeshCore link is not available")
+        if getattr(result, "type", None) == EventType.DEVICE_INFO:
+            payload = getattr(result, "payload", None)
+            if isinstance(payload, dict):
+                self.device_info = dict(payload)
         return result
 
     async def _open(self) -> bool:
