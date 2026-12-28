@@ -12,7 +12,7 @@ If you upgrade from 2.x, read [Upgrade to 3.0](upgrade-3.0.md) first.
 | Item | Requirement |
 |---|---|
 | Home Assistant | 2025.6.0 or later |
-| `meshcore` Python library | 2.3.11 or later. Home Assistant installs it automatically. |
+| `meshcore` Python library | 2.3.20 or later. Home Assistant installs it automatically. |
 | Companion | A MeshCore node with companion firmware for your connection type |
 | USB | A USB port on the Home Assistant host. The companion must have the USB companion firmware. |
 | BLE | A Bluetooth adapter on the Home Assistant host. A Bluetooth proxy does not work with PIN pairing. |

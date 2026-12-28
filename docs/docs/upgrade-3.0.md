@@ -9,7 +9,7 @@ title: Upgrade to 3.0
 
 | Area | Change in 3.0 |
 |---|---|
-| Requirements | Home Assistant 2025.6.0 or later. `meshcore` library 2.3.11 or later (Home Assistant installs it at startup). |
+| Requirements | Home Assistant 2025.6.0 or later. `meshcore` library 2.3.20 or later (Home Assistant installs it at startup). |
 | Traffic policy | New installs use Governed. Installs from 2.x keep the deprecated [Legacy traffic policy](legacy-traffic-policy.md) until you change it. |
 | Events | Each `meshcore_*` event has `entry_id` and `device_id`. The outgoing message events changed. The new `meshcore_message_send_failed` event reports send failures. |
 | Options | Only a change to the connection, **Enable Self Diagnostics** or **Enable CLI Console** reloads the entry. See [Options apply without a reload](#options-apply-without-a-reload). |
