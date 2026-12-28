@@ -201,7 +201,7 @@ The integration fires `meshcore_message` one time for each message. This event i
 | `hop_count` | integer | Always | The number of hops. `0` means direct reception. |
 | `snr` | float | When the frame has it | The signal-to-noise ratio in dB |
 | `rx_log_data` | list | When the integration matched copies | One entry for each copy. See [rx_log_data entries](#rx_log_data-entries). |
-| `correlation_key` | string | When the companion reports a sender timestamp | Ties this message to its copies. The same value is on each `rx_log_data` entry, on every `meshcore_delivery_update` for this message, and on the `meshcore_raw_event` of each copy. Match on it instead of on the text or the timestamps. |
+| `correlation_key` | string | When the companion reports a sender timestamp | Ties this message to its copies. The same value is on each `rx_log_data` entry, on every `meshcore_delivery_update` for this message, and on the `meshcore_raw_event` of each copy. Match on it instead of on the text or the timestamps. It is built from the channel and the sender's timestamp in seconds, so two messages on the same channel in the same second share it - it is not unique per message. |
 
 ### Outgoing direct message fields
 
