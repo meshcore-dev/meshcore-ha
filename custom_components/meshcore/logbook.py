@@ -200,6 +200,7 @@ async def handle_channel_message(event, coordinator) -> None:
 
             if channel_idx is not None and timestamp:
                 hash_key = create_message_correlation_key(channel_idx, timestamp)
+                event_data["correlation_key"] = hash_key
 
                 # Skip if this key is reserved for outgoing delivery tracking.
                 if hash_key in coordinator._outgoing_correlation_keys:
@@ -312,6 +313,11 @@ async def _collect_incoming_rx_logs(
             # sender_name, message, and timestamp — enough for downstream
             # listeners to correlate back to a previously-received
             # meshcore_message event without re-hashing the message text.
+            # A message that carried a correlation key hands it to its updates, so a
+            # listener joins the update to its message by the key, not by text.
+            correlation_key = base_event_data.get("correlation_key")
+            if correlation_key is not None:
+                update_data["correlation_key"] = correlation_key
             fire_delivery_update(hass, coordinator.config_entry, update_data)
 
     except Exception as ex:
@@ -608,6 +614,8 @@ async def handle_outgoing_message(event_data, coordinator) -> None:
                 hash_key = create_message_correlation_key(channel_idx, send_timestamp)
             except Exception as ex:
                 _LOGGER.debug("Could not build the RX_LOG correlation key: %s", ex)
+        if hash_key is not None:
+            logbook_event["correlation_key"] = hash_key
 
         fire_message(
             hass, entry, _collected(logbook_event, [], collecting=hash_key is not None)

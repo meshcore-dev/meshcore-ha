@@ -756,6 +756,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             sanitized_payload["parsed"] = parsed_rx_log
                         if decrypted_data:
                             sanitized_payload["decrypted"] = decrypted_data
+                        if decrypted_data.get("decrypted") and decrypted_data.get("timestamp"):
+                            # The same key the integration uses to attach this copy to
+                            # its message, so a listener can join the raw RX_LOG event
+                            # to the meshcore_message without parsing text or clocks.
+                            sanitized_payload["correlation_key"] = create_message_correlation_key(
+                                decrypted_data["channel_idx"], decrypted_data["timestamp"]
+                            )
 
                     # Store for correlation if decryption succeeded
                     if decrypted_data.get("decrypted") and decrypted_data.get("timestamp"):
@@ -789,6 +796,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                     pass
 
                         rx_log_entry = {
+                            "correlation_key": hash_key,
                             "channel_idx": channel_idx,
                             "channel_name": decrypted_data.get("channel_name"),
                             "timestamp": timestamp,
