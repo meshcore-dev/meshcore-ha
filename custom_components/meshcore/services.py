@@ -86,12 +86,19 @@ _SELF_INFO_COMMANDS = frozenset({
     "set_coords",
     "set_multi_acks",
     "set_advert_loc_policy",
-    "set_path_hash_mode",
     "set_telemetry_mode_base",
     "set_telemetry_mode_loc",
     "set_telemetry_mode_env",
     "set_manual_add_contacts",
     "import_private_key",
+})
+
+
+# Commands that modify values reported in DEVICE_INFO.
+# After these succeed, send_device_query() refreshes cached device_info
+# so entities such as Companion Prefix pick up the new values.
+_DEVICE_INFO_COMMANDS = frozenset({
+    "set_path_hash_mode",
 })
 
 
@@ -1252,6 +1259,16 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 except Exception as ex:
                     _LOGGER.warning(
                         "Failed to refresh SELF_INFO after %s: %s",
+                        command_name, ex,
+                    )
+
+            # path_hash_mode is reported in DEVICE_INFO, not SELF_INFO.
+            if command_name in _DEVICE_INFO_COMMANDS and result.type != EventType.ERROR:
+                try:
+                    await api.exchange("send_device_query")
+                except Exception as ex:
+                    _LOGGER.warning(
+                        "Failed to refresh DEVICE_INFO after %s: %s",
                         command_name, ex,
                     )
 

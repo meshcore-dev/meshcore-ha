@@ -13,9 +13,10 @@ from homeassistant.core import HomeAssistant
 from meshcore.events import Event, EventType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.meshcore.const import DOMAIN
+from custom_components.meshcore.const import DOMAIN, SERVICE_EXECUTE_COMMAND
 from custom_components.meshcore.coordinator import MeshCoreDataUpdateCoordinator
 from custom_components.meshcore.radio import RadioSession
+from custom_components.meshcore.services import async_setup_services
 from tests.support.fake_radio import FakeRadio
 
 PUBKEY = "c1d0fa" + "ab" * 29
@@ -130,4 +131,30 @@ async def test_companion_prefix_keeps_device_info_across_a_platform_reload(
     await hass.async_block_till_done()
     await runtime.load()
 
+    assert _prefix_state(hass) == "C1D0FA"
+
+
+async def test_execute_command_set_path_hash_mode_refreshes_device_info(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant, runtime: SimpleNamespace
+) -> None:
+    """Setting path_hash_mode via execute_command refreshes DEVICE_INFO."""
+    await runtime.load()
+    assert hass.states.get(ENTITY_ID).state == "C1"
+
+    await async_setup_services(hass)
+    runtime.radio.script[("set_path_hash_mode", 2)] = Event(EventType.OK, {})
+    runtime.radio.script[("send_device_query",)] = DEVICE_INFO
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        SERVICE_EXECUTE_COMMAND,
+        {"command": "set_path_hash_mode 2"},
+        blocking=True,
+        return_response=True,
+    )
+    await hass.async_block_till_done()
+
+    assert response == {"event": EventType.OK.value, "command": "set_path_hash_mode"}
+    assert ("send_device_query",) in runtime.radio.calls
+    assert ("send_appstart",) not in runtime.radio.calls
     assert _prefix_state(hass) == "C1D0FA"

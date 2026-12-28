@@ -310,3 +310,23 @@ async def test_get_msg_still_available_when_enabled():
     handler = await _get_execute_handler(coord)
     await handler(_call("get_msg"))
     coord.api.commands.get_msg.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_set_path_hash_mode_refreshes_device_info_instead_of_self_info():
+    """path_hash_mode is reported in DEVICE_INFO, so refresh that query."""
+    commands = MagicMock()
+    commands.set_path_hash_mode = AsyncMock(return_value=_Event("ok", {}))
+    commands.send_device_query = AsyncMock(return_value=_Event("ok", {}))
+    commands.send_appstart = AsyncMock(return_value=_Event("ok", {}))
+    coord = MagicMock()
+    coord.api = StubSession(commands, connected=True, self_info={})
+    coord._discovered_contacts = {}
+    handler = await _get_execute_handler(coord)
+
+    result = await handler(_call("set_path_hash_mode 2"))
+
+    assert result == {"event": "ok", "command": "set_path_hash_mode"}
+    commands.set_path_hash_mode.assert_awaited_once_with(2)
+    commands.send_device_query.assert_awaited_once_with()
+    commands.send_appstart.assert_not_awaited()
