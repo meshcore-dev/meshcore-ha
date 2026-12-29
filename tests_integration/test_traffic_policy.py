@@ -557,11 +557,18 @@ def _arm_write(
     reply: Event | None = None,
 ) -> tuple:
     """Script the companion write of a discovered route; return its key."""
+    _arm_lookup(mesh, contact)
     key = mesh.radio.key(
         "change_contact_path", dict(contact), out_path, path_hash_mode=hash_mode
     )
     mesh.radio.script[key] = reply or Event(EventType.OK, {})
     return key
+
+
+def _arm_lookup(mesh: SimpleNamespace, contact: dict, reply: Event | None = None) -> None:
+    """Script what the companion holds for the contact before a write."""
+    key = mesh.radio.key("get_contact_by_key", bytes.fromhex(contact["public_key"]))
+    mesh.radio.script[key] = reply or Event(EventType.NEXT_CONTACT, dict(contact))
 
 
 async def _fail(mesh: SimpleNamespace, failures: int, contact: dict) -> None:
@@ -633,6 +640,37 @@ async def test_governed_heal_refused_write_pays_the_flood_backoff(
 
     coordinator = governed.coordinator
     due = coordinator._next_repeater_update_times[PREFIX]
+    assert coordinator._repeater_consecutive_failures[PREFIX] == 3
+    assert PREFIX in coordinator._path_reset_pending
+    assert 0.9 * 7200 * 8 <= due - NOW <= 1.1 * 7200 * 8
+
+
+async def test_governed_heal_writes_the_record_the_companion_holds(
+    governed: SimpleNamespace,
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(return_value=(None, _path(1, "f5")))
+    held = dict(contact) | {"adv_name": "Renamed", "flags": 1}
+    write = _arm_write(governed, held, "f5", 0)
+
+    await _fail(governed, 3, contact)
+
+    assert write in governed.radio.calls
+    assert PREFIX not in governed.coordinator._path_reset_pending
+
+
+async def test_governed_heal_does_not_add_back_a_removed_contact(
+    governed: SimpleNamespace,
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(return_value=(None, _path(1, "f5")))
+    _arm_lookup(governed, contact, Event(EventType.ERROR, {"error_code": 2}))
+
+    await _fail(governed, 3, contact)
+
+    coordinator = governed.coordinator
+    due = coordinator._next_repeater_update_times[PREFIX]
+    assert not [c for c in governed.radio.calls if c[0] == "change_contact_path"]
     assert coordinator._repeater_consecutive_failures[PREFIX] == 3
     assert PREFIX in coordinator._path_reset_pending
     assert 0.9 * 7200 * 8 <= due - NOW <= 1.1 * 7200 * 8

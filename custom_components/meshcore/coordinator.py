@@ -2099,15 +2099,26 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             if path.get("out_path_len", -1) < 0:
                 continue
             # The companion does not store the route of a discovery response
-            # itself, so write it. The SDK edits the dict it is given before the
-            # radio answers, so hand it a copy.
+            # itself, so write it. A write replaces the whole record and adds a
+            # missing one, so start from what the companion holds now. The SDK
+            # edits the dict it is given before the radio answers, so hand it a
+            # copy.
             out_path = path.get("out_path", "")
             hash_mode = path.get("out_path_hash_len", 1) - 1
             try:
-                result = await self.api.exchange(
-                    "change_contact_path", dict(contact), out_path,
-                    path_hash_mode=hash_mode,
-                )
+                async with self.api.transaction():
+                    held = await self.api.exchange(
+                        "get_contact_by_key", bytes.fromhex(contact["public_key"])
+                    )
+                    if not held or held.type == EventType.ERROR:
+                        self.logger.warning(
+                            f"Could not read {name} from the companion, path not saved"
+                        )
+                        return False
+                    result = await self.api.exchange(
+                        "change_contact_path", dict(held.payload), out_path,
+                        path_hash_mode=hash_mode,
+                    )
             except Exception as ex:
                 self.logger.warning(f"Failed to save path to {name}: {ex}")
                 return False
