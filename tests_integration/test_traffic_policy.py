@@ -533,12 +533,12 @@ async def test_the_rate_limiter_sensor_publishes_the_lane_rates(
 REPEATER_CONFIG: Final = {"name": "Repeater", "pubkey_prefix": PREFIX, "update_interval": 7200}
 
 
-def _path(out_path_len: int, out_path: str = "") -> Event:
+def _path(out_path_len: int, out_path: str = "", hash_len: int = 1) -> Event:
     """A PATH_RESPONSE as the session hands it back from a path discovery."""
     payload = {
         "pubkey_pre": PREFIX,
         "out_path_len": out_path_len,
-        "out_path_hash_len": 1,
+        "out_path_hash_len": hash_len,
         "out_path": out_path,
     }
     return Event(EventType.PATH_RESPONSE, payload)
@@ -550,6 +550,25 @@ def _arm_reset(mesh: SimpleNamespace) -> dict:
     mesh.radio.script[mesh.radio.key("reset_path", contact)] = Event(EventType.OK, {})
     mesh.coordinator._current_time = lambda: NOW
     return contact
+
+
+def _arm_write(
+    mesh: SimpleNamespace, contact: dict, out_path: str, hash_mode: int,
+    reply: Event | None = None,
+) -> tuple:
+    """Script the companion write of a discovered route; return its key."""
+    _arm_lookup(mesh, contact)
+    key = mesh.radio.key(
+        "change_contact_path", dict(contact), out_path, path_hash_mode=hash_mode
+    )
+    mesh.radio.script[key] = reply or Event(EventType.OK, {})
+    return key
+
+
+def _arm_lookup(mesh: SimpleNamespace, contact: dict, reply: Event | None = None) -> None:
+    """Script what the companion holds for the contact before a write."""
+    key = mesh.radio.key("get_contact_by_key", bytes.fromhex(contact["public_key"]))
+    mesh.radio.script[key] = reply or Event(EventType.NEXT_CONTACT, dict(contact))
 
 
 async def _fail(mesh: SimpleNamespace, failures: int, contact: dict) -> None:
@@ -576,10 +595,12 @@ async def test_governed_reset_heals_the_route_for_one_flood_credit(
     contact = _arm_reset(governed)
     discover = AsyncMock(side_effect=[(None, None), (None, _path(1, "f5"))])
     governed.api.path_discovery = discover
+    write = _arm_write(governed, contact, "f5", 0)
     flood_before = _credits(governed, LANE_FLOOD)
 
     await _fail(governed, 3, contact)
 
+    assert write in governed.radio.calls
     coordinator = governed.coordinator
     assert discover.await_count == 2
     assert _credits(governed, LANE_FLOOD) == flood_before - 1
@@ -588,6 +609,71 @@ async def test_governed_reset_heals_the_route_for_one_flood_credit(
     assert PREFIX not in coordinator._path_reset_pending
     assert (contact["out_path_len"], contact["out_path"]) == (1, "f5")
     assert classify_lane(OP_STATUS, contact) == LANE_DIRECT
+
+
+@pytest.mark.parametrize(
+    ("hash_len", "out_path"), [(1, "f5"), (2, "f5a1"), (3, "f5a1b2")]
+)
+async def test_governed_heal_writes_the_route_with_its_hash_size(
+    governed: SimpleNamespace, hash_len: int, out_path: str
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(
+        return_value=(None, _path(1, out_path, hash_len))
+    )
+    write = _arm_write(governed, contact, out_path, hash_len - 1)
+
+    await _fail(governed, 3, contact)
+
+    assert write in governed.radio.calls
+    assert contact["out_path_hash_mode"] == hash_len - 1
+
+
+async def test_governed_heal_refused_write_pays_the_flood_backoff(
+    governed: SimpleNamespace,
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(return_value=(None, _path(1, "f5")))
+    _arm_write(governed, contact, "f5", 0, Event(EventType.ERROR, {}))
+
+    await _fail(governed, 3, contact)
+
+    coordinator = governed.coordinator
+    due = coordinator._next_repeater_update_times[PREFIX]
+    assert coordinator._repeater_consecutive_failures[PREFIX] == 3
+    assert PREFIX in coordinator._path_reset_pending
+    assert 0.9 * 7200 * 8 <= due - NOW <= 1.1 * 7200 * 8
+
+
+async def test_governed_heal_writes_the_record_the_companion_holds(
+    governed: SimpleNamespace,
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(return_value=(None, _path(1, "f5")))
+    held = dict(contact) | {"adv_name": "Renamed", "flags": 1}
+    write = _arm_write(governed, held, "f5", 0)
+
+    await _fail(governed, 3, contact)
+
+    assert write in governed.radio.calls
+    assert PREFIX not in governed.coordinator._path_reset_pending
+
+
+async def test_governed_heal_does_not_add_back_a_removed_contact(
+    governed: SimpleNamespace,
+) -> None:
+    contact = _arm_reset(governed)
+    governed.api.path_discovery = AsyncMock(return_value=(None, _path(1, "f5")))
+    _arm_lookup(governed, contact, Event(EventType.ERROR, {"error_code": 2}))
+
+    await _fail(governed, 3, contact)
+
+    coordinator = governed.coordinator
+    due = coordinator._next_repeater_update_times[PREFIX]
+    assert not [c for c in governed.radio.calls if c[0] == "change_contact_path"]
+    assert coordinator._repeater_consecutive_failures[PREFIX] == 3
+    assert PREFIX in coordinator._path_reset_pending
+    assert 0.9 * 7200 * 8 <= due - NOW <= 1.1 * 7200 * 8
 
 
 async def test_governed_reset_without_a_route_pays_the_flood_backoff(

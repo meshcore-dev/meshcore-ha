@@ -2104,13 +2104,38 @@ class MeshCoreDataUpdateCoordinator(DataUpdateCoordinator):
             path = (answer.payload or {}) if answer else {}
             if path.get("out_path_len", -1) < 0:
                 continue
-            # Mirror the route into the cached contact the way the SDK's own
-            # reset_path clears it, so the next poll is classified as routed.
+            # The companion does not store the route of a discovery response
+            # itself, so write it. A write replaces the whole record and adds a
+            # missing one, so start from what the companion holds now. The SDK
+            # edits the dict it is given before the radio answers, so hand it a
+            # copy.
+            out_path = path.get("out_path", "")
+            hash_mode = path.get("out_path_hash_len", 1) - 1
+            try:
+                async with self.api.transaction():
+                    held = await self.api.exchange(
+                        "get_contact_by_key", bytes.fromhex(contact["public_key"])
+                    )
+                    if not held or held.type == EventType.ERROR:
+                        self.logger.warning(
+                            f"Could not read {name} from the companion, path not saved"
+                        )
+                        return False
+                    result = await self.api.exchange(
+                        "change_contact_path", dict(held.payload), out_path,
+                        path_hash_mode=hash_mode,
+                    )
+            except Exception as ex:
+                self.logger.warning(f"Failed to save path to {name}: {ex}")
+                return False
+            if not result or result.type == EventType.ERROR:
+                self.logger.warning(f"Companion did not save the path to {name}")
+                return False
+            # Mirror it into the cached contact, so the next poll is classified
+            # as routed.
             contact["out_path_len"] = path["out_path_len"]
-            contact["out_path"] = path.get("out_path", "")
-            contact["out_path_hash_mode"] = {1: 0, 2: 1, 4: 2}.get(
-                path.get("out_path_hash_len", 1), 0
-            )
+            contact["out_path"] = out_path
+            contact["out_path_hash_mode"] = hash_mode
             self.api.mark_contacts_dirty()
             self._path_reset_pending.discard(prefix)
             self.logger.info(
