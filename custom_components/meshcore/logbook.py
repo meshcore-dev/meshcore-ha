@@ -540,6 +540,10 @@ async def handle_outgoing_message(event_data, coordinator) -> None:
         if ack_received is not None:
             logbook_event["ack_received"] = ack_received
 
+        attempts = event_data.get("attempts")
+        if attempts is not None:
+            logbook_event["attempts"] = attempts
+
         # Fire event
         fire_message(hass, entry, logbook_event)
         # The ACK wait is over either way, so this is the message's last word:

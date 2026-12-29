@@ -135,14 +135,14 @@ For a service that returns data, pass `return_response=True` (Python) or `return
 
 | Service | Fields | Response | Stability |
 |---|---|---|---|
-| `meshcore.send_message` | `message`, and `node_id` or `pubkey_prefix` (one of the two) | none | stable |
+| `meshcore.send_message` | `message`, and `node_id` or `pubkey_prefix` (one of the two); optional `max_attempts` (1 to 3, default 1) and `flood_fallback` (default false) | none | stable |
 | `meshcore.send_channel_message` | `channel_idx`, `message`, `scope` (optional) | none | stable |
 | `meshcore.get_contacts` | none | `{"contacts": [...]}` | stable |
 | `meshcore.get_discovered_contact` | `pubkey_prefix` (2 characters minimum) | `{"contact": {...}}` | stable |
 | `meshcore.get_channels` | none | `{"channels": [...]}` | stable |
 | `meshcore.trace` | `pubkey_prefix`, `timeout` (1 to 120 s, default 15) | `{"trace": {...}}` | stable |
 
-`node_id` is the advertised name of the contact. For `pubkey_prefix`, use 12 lowercase hex characters. Under the Governed traffic policy, `send_message`, `send_channel_message` and `trace` use credit from the messages lane. If the lane is empty, the call raises an error that gives the wait in seconds. See [Mesh Traffic Policy](traffic-policy.md).
+`node_id` is the advertised name of the contact. For `pubkey_prefix`, use 12 lowercase hex characters. Under the Governed traffic policy, `send_message`, `send_channel_message` and `trace` use credit from the messages lane (Flood when a contact has no known route). If the lane is empty, the call raises an error that gives the wait in seconds. With `max_attempts` above 1, each retry pays from its own lane; if a retry lane is empty, the retries stop without raising and the final `meshcore_message_sent` event reports `ack_received: false` and `attempts`. See [Mesh Traffic Policy](traffic-policy.md) and [Send Message: Retries and flood fallback](services.md#retries-and-flood-fallback).
 
 For the response fields and the error codes, see [Services: Query services](services.md#query-services). An integration can rely on these rules:
 

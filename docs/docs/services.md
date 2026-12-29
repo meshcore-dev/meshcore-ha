@@ -86,6 +86,8 @@ Sends a direct message to one contact on the companion.
 | `node_id` | string | One of `node_id` or `pubkey_prefix` | The advertised name of the contact. Exact match, not case-sensitive. |
 | `pubkey_prefix` | string | One of `node_id` or `pubkey_prefix` | The start of the public key of the contact. Not case-sensitive. |
 | `message` | string | Yes | The message text |
+| `max_attempts` | integer | No | Number of sends to try when the ACK times out, from 1 to 3. Default `1` (no retry). With no known route, at most 2. |
+| `flood_fallback` | boolean | No | Reset the route and send the last attempt as a flood if earlier attempts time out. Default `false`. Needs a known route, `max_attempts` of 2 or more, and **Disable Path Reset** off. |
 | `entry_id` | string | No | See [Select the entry](#select-the-entry) |
 
 - Set `node_id` or `pubkey_prefix`, not both. If you set neither, the call fails and no event fires.
@@ -99,7 +101,7 @@ data:
   message: "Hello from Home Assistant"
 ```
 
-The service returns when the companion accepts the message. It does not wait for the acknowledgement (ACK). The ACK wait is 1.2 times the timeout that the companion suggests, or 12 seconds if the companion gives no value. For the events that follow, see [Message event order](events.md#message-event-order).
+The service returns when the companion accepts the message. It does not wait for the acknowledgement (ACK). The ACK wait is 1.2 times the timeout that the companion suggests, or 12 seconds if the companion gives no value. With retries, the call returns after the first message is accepted; later attempts and the final result run in the background. For the events that follow, see [Message event order](events.md#message-event-order).
 
 If the message does not leave the companion, the integration fires `meshcore_message_send_failed`. The service call does not fail, except for `traffic_policy`. For an alert, see [Automation: Alert when a send fails](automation.md#alert-when-a-send-fails).
 
@@ -114,6 +116,23 @@ If the message does not leave the companion, the integration fires `meshcore_mes
 
 - The firmware refuses a direct message over 160 bytes (UTF-8) instead of cutting it, so the integration checks the length first and fails the call with the size and the limit. Without that check the radio reports the refusal as a full contact table, which does not name the real cause. A direct message carries no name prefix, so the whole 160 bytes are yours.
 - There is no `truncate` option here, unlike [Send Channel Message](#send-channel-message): the radio never sends part of an over-long direct message, so cutting one would invent a message the radio would not have sent.
+
+### Retries and flood fallback
+
+`max_attempts` and `flood_fallback` are opt-in per call. Without them, the integration sends once and the events are unchanged.
+
+With `max_attempts: 3` and `flood_fallback: true`:
+
+1. The integration sends over the known route and waits for the ACK with the timeout above.
+2. If no ACK arrives, it waits a short random delay and sends again over the same route.
+3. If the second attempt also times out, it resets the route and sends the last attempt as a flood. If that attempt is acknowledged, a route learned during the flood is kept.
+4. If the flood attempt is not acknowledged either, the integration puts the previous route back unless a new route was learned in the meantime.
+
+- All attempts share one timestamp and increase the attempt number, so a receiving client can recognise a retry. An ACK for an earlier attempt still counts.
+- With no known route, the message floods from the start and `max_attempts` is capped at 2.
+- If `flood_fallback` is false, or **Disable Path Reset** is on for the tracked client or repeater, all attempts stay on the route.
+- Under the Governed traffic policy, each attempt uses credit from its own lane: routed attempts use **Messages**, and the flood fallback attempt uses **Flood**. If a lane is empty before a retry, the retries stop and the message ends as not acknowledged; the call does not raise. The first send still fails with `traffic_policy` when its lane is empty.
+- A retry that the companion refuses ends the retries and is not counted in `attempts`. The final `meshcore_message_sent` event reports `ack_received: false` and the number of accepted attempts.
 
 ## Send Channel Message
 

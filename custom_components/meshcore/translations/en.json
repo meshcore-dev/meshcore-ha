@@ -392,6 +392,14 @@
         "message": {
           "name": "Message",
           "description": "The message text to send"
+        },
+        "max_attempts": {
+          "name": "Maximum attempts",
+          "description": "Number of sends to try when the ACK times out. Default 1 (no retry). With no known route, at most 2."
+        },
+        "flood_fallback": {
+          "name": "Flood fallback",
+          "description": "On the last attempt, reset the route and send as flood if earlier attempts timed out. Requires a known route and at least 2 attempts."
         }
       }
     },
