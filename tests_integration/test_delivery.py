@@ -344,3 +344,49 @@ async def test_a_room_server_message_identifies_its_author(
     described: dict = {}
     async_describe_events(hass, lambda _d, _e, cb: described.setdefault("cb", cb))
     assert described["cb"](SimpleNamespace(data=message))["message"] == expected_description
+
+
+async def test_a_channel_message_and_its_copies_share_a_correlation_key(
+    hass: HomeAssistant, runtime: SimpleNamespace, captured: dict
+) -> None:
+    """A card can join a message to its RX_LOG copies without parsing text (#292)."""
+    key = create_message_correlation_key(1, NOW)
+    runtime.coordinator._pending_rx_logs[key] = [
+        {"correlation_key": key, "snr": 3.5, "rssi": -90}
+    ]
+    await receive_channel_message(
+        Event(
+            EventType.CHANNEL_MSG_RECV,
+            {
+                "channel_idx": 1,
+                "text": "Client: Hello",
+                "sender_timestamp": NOW,
+            },
+        ),
+        runtime.coordinator,
+    )
+    await hass.async_block_till_done()
+
+    message = captured[EVENT_MESSAGE][0]
+    assert message["correlation_key"] == key
+    assert [entry["correlation_key"] for entry in message["rx_log_data"]] == [key]
+
+
+async def test_a_channel_send_carries_its_key_on_every_update(
+    hass: HomeAssistant, runtime: SimpleNamespace, captured: dict
+) -> None:
+    """The send and each later delivery update name the same correlation key."""
+    key = create_message_correlation_key(1, NOW)
+    runtime.coordinator._pending_rx_logs[key] = [
+        {"correlation_key": key, "snr": 3.5, "rssi": -90}
+    ]
+    await handle_outgoing_message(CHANNEL_SEND, runtime.coordinator)
+
+    assert captured[EVENT_MESSAGE][0]["correlation_key"] == key
+    assert captured[EVENT_DELIVERY_UPDATE]
+    assert {event["correlation_key"] for event in captured[EVENT_DELIVERY_UPDATE]} == {key}
+    assert {
+        entry["correlation_key"]
+        for event in captured[EVENT_DELIVERY_UPDATE]
+        for entry in event["rx_log_data"]
+    } == {key}

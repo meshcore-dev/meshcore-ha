@@ -202,6 +202,7 @@ The integration fires `meshcore_message` one time for each message. This event i
 | `hop_count` | integer | Always | The number of hops. `0` means direct reception. |
 | `snr` | float | When the frame has it | The signal-to-noise ratio in dB |
 | `rx_log_data` | list | When the integration matched copies | One entry for each copy. See [rx_log_data entries](#rx_log_data-entries). |
+| `correlation_key` | string | When the companion reports a sender timestamp | Ties this message to its copies. The same value is on each `rx_log_data` entry, on every `meshcore_delivery_update` for this message, and on the `meshcore_raw_event` of each copy. Match on it instead of on the text or the timestamps. It is built from the channel and the sender's timestamp in seconds, so two messages on the same channel in the same second share it - it is not unique per message. |
 
 ### Outgoing direct message fields
 
@@ -250,6 +251,7 @@ Each entry describes one copy of a channel packet that the companion heard.
 
 | Field | Type | Description |
 |---|---|---|
+| `correlation_key` | string | The key of the message this copy belongs to. Compare it with the `correlation_key` of a `meshcore_message` or `meshcore_delivery_update` to join the two. |
 | `channel_idx` | integer | The channel index that decrypted the packet |
 | `channel_name` | string | The channel name on the companion |
 | `timestamp` | integer | The sender timestamp from the decrypted packet (Unix seconds) |
@@ -285,7 +287,7 @@ The integration fires `meshcore_delivery_update` when new delivery data arrives 
 
 **Outgoing direct message:** the fields are the [outgoing direct message fields](#outgoing-direct-message-fields), plus `progressive: false`. Use `ack_received` for the result.
 
-**Incoming channel message:** the update has `entity_id`, `domain`, `message_type`, `sender_name`, `message`, `timestamp`, `rx_log_data` (cumulative), `repeater_count`, `progressive: true`, `entry_id` and `device_id`. It has no `send_id`. To find the matching `meshcore_message`, compare `entity_id` and `timestamp`.
+**Incoming channel message:** the update has `entity_id`, `domain`, `message_type`, `sender_name`, `message`, `timestamp`, `rx_log_data` (cumulative), `repeater_count`, `progressive: true`, `entry_id` and `device_id`. It has no `send_id`. To find the matching `meshcore_message`, compare `entity_id` and `timestamp`, or `correlation_key` when both events carry it.
 
 ## meshcore_message_sent
 
