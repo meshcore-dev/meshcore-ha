@@ -12,7 +12,7 @@ The integration can monitor other nodes in your mesh. A node that you add for mo
 | **Add Repeater Station** | Repeaters, room servers, sensor nodes | Status, telemetry (optional), neighbors (optional), login when necessary. For a sensor node: telemetry, login when necessary |
 | **Add Tracked Client** | Clients | Telemetry |
 
-The node must be in the contact list of the companion. If a repeater is only a discovered contact, the form shows `Contact not found`. If a client is only a discovered contact, the integration adds it but cannot poll it.
+The node must be in the contact list of the companion. If a repeater is only a discovered contact, **Add Repeater Station** adds it to the companion first. If a client is only a discovered contact, the integration tracks it but cannot poll it.
 
 ## Add Repeater Station
 
@@ -30,13 +30,16 @@ The node must be in the contact list of the companion. If a repeater is only a d
 | **Telemetry Refresh Rate (seconds)** | 7200 | The interval for all polls of this node. Minimum 300. |
 | **Disable Path Reset** | Off | Do not reset the route to this node after failures. See [Route reset](#route-reset). |
 
-When you select **Submit**, the integration logs in to the node with the password and asks for the firmware version. Each request costs one credit. If no credit is available for the version query, the integration skips it. The first status poll is due at once. The integration keeps the password for later logins.
+When you select **Submit**, the integration adds the node to the contacts of the companion if it is not there, logs in to the node with the password and asks for the firmware version. If the login fails or cannot be sent, the contact stays on the companion. Each request costs one credit. If no credit is available for the version query, the integration skips it. The first status poll is due at once. The integration keeps the password for later logins.
 
 | Error | Cause |
 |---|---|
 | `Repeater is already configured` | The node is a tracked node already. |
 | `Device not connected. Please ensure the MeshCore device is connected.` | The companion is not connected. |
-| `Contact not found` | The node is not in the contact list of the companion. |
+| `Contact not found` | The node is no longer in the list of known contacts. Open the form again. |
+| `Could not read the contact from the companion. Try again.` | The companion did not say whether it has the contact. |
+| `The companion's contact list is full. Remove a contact and try again.` | The companion has no space for another contact. |
+| `Could not add the contact to the companion. Try again.` | The companion refused the contact, or did not answer. |
 | `Mesh traffic <lane> lane is empty. Try again in <seconds> seconds.` | The lane has no credit for the login. |
 | `Failed to log in to repeater. Check password and try again.` | The node refused the login, or did not answer. |
 

@@ -372,6 +372,13 @@ class RadioSession(MeshCommands):
         if mesh_core is not None:
             mesh_core._contacts_dirty = True
 
+    def remember_contact(self, contact: dict[str, Any]) -> None:
+        """Put a contact the node confirmed in the cached table before the next sync."""
+        mesh_core = self._live()
+        contacts = getattr(mesh_core, "_contacts", None)
+        if isinstance(contacts, dict):
+            contacts[contact["public_key"]] = dict(contact)
+
     def forget_contact(self, public_key: str) -> bool:
         """Drop one contact from the cached table; True when it was there."""
         mesh_core = self._live()
