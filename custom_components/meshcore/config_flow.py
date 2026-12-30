@@ -2,7 +2,7 @@
 import asyncio
 import copy
 import logging
-from typing import Any
+from typing import Any, Final
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
@@ -87,7 +87,8 @@ from .const import (
     NEW_ENTRY_TRAFFIC_POLICY,
     NodeType,
 )
-from .radio import RadioSession
+from .radio import RadioSession, RadioUnavailable
+from .services import _ensure_contact_compat
 from .traffic import (
     OP_FIRMWARE,
     OP_LOGIN,
@@ -101,6 +102,10 @@ from .traffic import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+DEVICE_NOT_CONNECTED: Final = (
+    "Device not connected. Please ensure the MeshCore device is connected."
+)
 
 class CannotConnect(HomeAssistantError):
     """Error to indicate we cannot connect."""
@@ -771,6 +776,57 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         units = poll_units(self.repeater_subscriptions, self.tracked_clients) + extra_units
         return min_poll_interval(resolve_policy(self.config_entry), units)
         
+    async def _ensure_contact_on_companion(
+        self, coordinator: Any, pubkey_prefix: str
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Return the companion's record of a listed contact, adding it if absent.
+
+        The list includes contacts the companion has only heard, and it can log
+        in only to one it holds. The companion is asked first because a write
+        replaces the whole record: a contact it holds but Home Assistant has not
+        read yet would lose its route and flags.
+        """
+        listed = next(
+            (
+                contact
+                for contact in self._iter_known_contacts()
+                if contact.get("public_key", "").startswith(pubkey_prefix)
+            ),
+            None,
+        )
+        if listed is None:
+            return None, "Contact not found"
+
+        session = coordinator.api
+        async with session.transaction():
+            held = await session.exchange(
+                "get_contact_by_key", bytes.fromhex(listed["public_key"])
+            )
+            if held.type is not EventType.ERROR:
+                contact = dict(held.payload)
+            elif held.payload.get("code_string") != "ERR_CODE_NOT_FOUND":
+                return None, "Could not read the contact from the companion. Try again."
+            else:
+                contact = _ensure_contact_compat({
+                    key: value for key, value in listed.items()
+                    if key not in ("added_to_node", "pubkey_prefix")  # set by the merge
+                })
+                added = await session.exchange("add_contact", contact)
+                if added.type is EventType.ERROR:
+                    if added.payload.get("code_string") == "ERR_CODE_TABLE_FULL":
+                        return None, "The companion's contact list is full. Remove a contact and try again."
+                    return None, "Could not add the contact to the companion. Try again."
+                _LOGGER.info("Added %s to the companion's contacts", pubkey_prefix)
+
+        # The login, the version query and the first poll all look the contact
+        # up, so record it now: the next contact sync may be backed off.
+        session.remember_contact(contact)
+        session.mark_contacts_dirty()
+        coordinator._contacts[pubkey_prefix] = dict(contact)
+        coordinator.mark_contact_dirty(pubkey_prefix)
+        coordinator._publish_contacts()
+        return contact, ""
+
     async def async_step_add_repeater(self, user_input=None):
         """Handle adding a new repeater subscription."""
         errors = {}
@@ -826,16 +882,23 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         coordinator = self.hass.data[DOMAIN].get(self.config_entry.entry_id) # type: ignore
         session = coordinator.api # type: ignore
         if not session or not session.connected:
-            errors["base"] = "Device not connected. Please ensure the MeshCore device is connected."
+            errors["base"] = DEVICE_NOT_CONNECTED
             return self._show_add_repeater_form(repeater_dict, errors, user_input)
 
         # validate the repeater can be logged into
         contact = session.contact_by_prefix(pubkey_prefix)
         if not contact:
-            _LOGGER.error(f"Contact not found with public key prefix: {pubkey_prefix}")
-            errors["base"] = "Contact not found"
-            return self._show_add_repeater_form(repeater_dict, errors, user_input)
-            
+            try:
+                contact, error = await self._ensure_contact_on_companion(
+                    coordinator, pubkey_prefix
+                )
+            except RadioUnavailable:
+                contact, error = None, DEVICE_NOT_CONNECTED
+            if not contact:
+                _LOGGER.error("Cannot add repeater %s: %s", pubkey_prefix, error)
+                errors["base"] = error
+                return self._show_add_repeater_form(repeater_dict, errors, user_input)
+
         lane = classify_lane(OP_LOGIN, contact)
         wait = coordinator.check_interactive_budget(lane, contact)
         if wait:
@@ -844,7 +907,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             )
             return self._show_add_repeater_form(repeater_dict, errors, user_input)
 
-        result = await session.login(contact, password)
+        try:
+            result = await session.login(contact, password)
+        except RadioUnavailable:
+            errors["base"] = DEVICE_NOT_CONNECTED
+            return self._show_add_repeater_form(repeater_dict, errors, user_input)
         if not result:
             _LOGGER.error("Login to repeater failed or timed out")
             errors["base"] = "Failed to log in to repeater. Check password and try again."

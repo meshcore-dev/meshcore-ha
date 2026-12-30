@@ -76,7 +76,7 @@ The integration removes passwords, private keys, channel secrets, tokens, MQTT u
 |---|---|---|
 | "Device is already configured" | An entry for this companion exists | Use **Reconfigure** on that entry |
 | "No repeaters found" or "No client devices found" | No contacts of that node type | Wait for adverts, or add the nodes to the companion. Then open the form again. |
-| **Add Repeater Station** shows "Contact not found" | The node is a discovered contact | Add the node to the companion first. See [Contact Management](contacts.md). |
+| **Add Repeater Station** shows "Contact not found" | In 3.0.11 and earlier: the node is a discovered contact | Update the integration, or add the node to the companion first. See [Contact Management](contacts.md). |
 | "Device not connected" | The companion is not connected | Fix the [connection](#connection), then submit again |
 | "Failed to log in to repeater" | Wrong password, or no answer | Check the password, power and range. For a node without a password, check that its ACL allows your companion. |
 | "Mesh traffic `<lane>` lane is empty. Try again in `<seconds>` seconds." | The lane has no credit for the login | Wait for the time in the message. Then submit again. See [Mesh Traffic Policy](traffic-policy.md#when-a-lane-runs-dry). |

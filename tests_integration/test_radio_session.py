@@ -121,6 +121,25 @@ async def test_subscriptions_survive_a_reconnect(hass: HomeAssistant) -> None:
     second.assert_no_leaked_tasks()
 
 
+async def test_a_remembered_contact_answers_lookups_until_forgotten(
+    hass: HomeAssistant,
+) -> None:
+    """A contact the node just confirmed is usable before the next table sync."""
+    radio = await _fresh_radio()
+    contact = {"public_key": "ab" * 32, "adv_name": "Repeater"}
+
+    with patch.object(radio_module.MeshCore, "create_tcp", return_value=radio):
+        session = RadioSession(hass, "tcp", tcp_host="fixture.invalid")
+        assert await session.start()
+        session.remember_contact(contact)
+        assert session.contact_by_prefix("ab" * 6) == contact
+        assert session.forget_contact(contact["public_key"])
+        await session.close()
+
+    session.remember_contact(contact)
+    assert session.contact_by_prefix("ab" * 6) is None
+
+
 async def test_contacts_survive_a_reconnect(hass: HomeAssistant) -> None:
     """A rebuilt instance answers lookups before the node resends its table."""
     first = await _fresh_radio()
