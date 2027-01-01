@@ -38,6 +38,7 @@ from .const import (
     CONF_MQTT_DECODER_CMD,
     CONF_MQTT_IATA,
     CONF_MQTT_TOKEN_TTL_SECONDS,
+    CONF_NAME,
     CONF_REPEATER_DISABLE_PATH_RESET,
     CONF_REPEATER_NEIGHBORS_ENABLED,
     CONF_REPEATER_PASSWORD,
@@ -358,10 +359,11 @@ class Connection:
     ble_address: Any = None
     tcp_host: Any = None
     tcp_port: Any = None
+    name: Any = None
 
     @classmethod
     def from_entry(cls, entry: Any) -> Connection:
-        """Read the transport identity of a config entry."""
+        """Read the radio identity of a config entry."""
         data = getattr(entry, "data", None)
         data = data if isinstance(data, Mapping) else {}
         return cls(
@@ -371,6 +373,7 @@ class Connection:
             ble_address=data.get(CONF_BLE_ADDRESS),
             tcp_host=data.get(CONF_TCP_HOST),
             tcp_port=data.get(CONF_TCP_PORT),
+            name=data.get(CONF_NAME),
         )
 
 

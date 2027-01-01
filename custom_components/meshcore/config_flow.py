@@ -179,45 +179,112 @@ def _traffic_policy_selector(current: str) -> SelectSelector:
     )
 
 
-async def validate_common(api: RadioSession) -> dict[str, Any]:
-    """Validate the user input allows us to connect to the USB device."""
-    try: 
+async def _read_node_info(api: RadioSession) -> dict[str, Any]:
+    """Read the node identity over an already-connected session."""
+    node_info = await api.exchange("send_appstart")
+
+    # Validate we got meaningful info back
+    if node_info.type == EventType.ERROR:
+        _LOGGER.error("Failed to get node info - received error: %s", node_info.payload)
+        raise CannotConnect("Failed to get node info")
+
+    # Extract and log the device information
+    device_name = node_info.payload.get("name", "Unknown")
+    public_key = node_info.payload.get("public_key", "")
+
+    # Log the values we're extracting
+    _LOGGER.info("Validating device - Name: %s, Public Key: %s", device_name, public_key[:10])
+
+    # If we get here, the connection was successful and we got valid info
+    return {"title": f"MeshCore Node {device_name}", "name": device_name, "pubkey": public_key}
+
+
+def _running_link(
+    hass: HomeAssistant,
+    entry: config_entries.ConfigEntry,
+    connection_type: str,
+    *,
+    usb_path: str | None = None,
+    baudrate: int | None = None,
+    ble_address: str | None = None,
+    tcp_host: str | None = None,
+    tcp_port: int | None = None,
+) -> RadioSession | None:
+    """Return the entry's connected session when it owns these exact link settings.
+
+    Reconfigure runs while the entry is loaded. Opening the same port, BLE
+    address or TCP endpoint a second time fails or steals replies from the
+    running session, so identical parameters are validated on the live link.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    api = getattr(coordinator, "api", None)
+    if api is None or not api.connected or api.connection_type != connection_type:
+        return None
+    if connection_type == CONNECTION_TYPE_USB:
+        if api.usb_path != usb_path or api.baudrate != baudrate:
+            return None
+    elif connection_type == CONNECTION_TYPE_BLE:
+        if api.ble_address != ble_address:
+            return None
+    elif connection_type == CONNECTION_TYPE_TCP:
+        if api.tcp_host != tcp_host or api.tcp_port != tcp_port:
+            return None
+    else:
+        return None
+    return api
+
+
+async def validate_common(
+    api: RadioSession, *, already_connected: bool = False
+) -> dict[str, Any]:
+    """Validate the user input allows us to connect to the device."""
+    try:
+        if already_connected:
+            return await asyncio.wait_for(
+                _read_node_info(api), timeout=CONNECTION_TIMEOUT
+            )
+
         # Try to connect with timeout
         connect_success = await asyncio.wait_for(api.connect(), timeout=CONNECTION_TIMEOUT)
-        
+
         # Check if connection was successful
         if not connect_success or not api.connected:
             _LOGGER.error("Failed to connect to device - connect() returned False")
             raise CannotConnect("Device connection failed")
 
         # Get node info to verify communication
-        node_info = await api.exchange("send_appstart")
-        
-        # Validate we got meaningful info back
-        if node_info.type == EventType.ERROR:
-            _LOGGER.error("Failed to get node info - received error: %s", node_info.payload)
-            raise CannotConnect("Failed to get node info")
-            
+        info = await _read_node_info(api)
+
         # Disconnect when done
         await api.disconnect()
-        
-        # Extract and log the device information
-        device_name = node_info.payload.get('name', 'Unknown')
-        public_key = node_info.payload.get('public_key', '')
-        
-        # Log the values we're extracting
-        _LOGGER.info(f"Validating device - Name: {device_name}, Public Key: {public_key[:10]}")
-        
-        # If we get here, the connection was successful and we got valid info
-        return {"title": f"MeshCore Node {device_name}", "name": device_name, "pubkey": public_key}
+
+        return info
+    except CannotConnect:
+        raise
     except TimeoutError as ex:
         raise CannotConnect("Connection timed out") from ex
     except Exception as ex:
         _LOGGER.error("Validation error: %s", ex)
         raise CannotConnect(f"Failed to connect: {str(ex)}") from ex
 
-async def validate_usb_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
+
+async def validate_usb_input(
+    hass: HomeAssistant,
+    data: dict[str, Any],
+    entry: config_entries.ConfigEntry | None = None,
+) -> dict[str, Any]:
     """Validate the user input allows us to connect to the USB device."""
+    if entry is not None:
+        existing = _running_link(
+            hass,
+            entry,
+            CONNECTION_TYPE_USB,
+            usb_path=data[CONF_USB_PATH],
+            baudrate=data[CONF_BAUDRATE],
+        )
+        if existing is not None:
+            return await validate_common(existing, already_connected=True)
+
     api = RadioSession(
         hass=hass,
         connection_type=CONNECTION_TYPE_USB,
@@ -227,18 +294,47 @@ async def validate_usb_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[
     return await validate_common(api)
 
 
-async def validate_ble_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
+async def validate_ble_input(
+    hass: HomeAssistant,
+    data: dict[str, Any],
+    entry: config_entries.ConfigEntry | None = None,
+) -> dict[str, Any]:
     """Validate the user input allows us to connect to the BLE device."""
+    if entry is not None:
+        existing = _running_link(
+            hass,
+            entry,
+            CONNECTION_TYPE_BLE,
+            ble_address=data[CONF_BLE_ADDRESS],
+        )
+        if existing is not None:
+            return await validate_common(existing, already_connected=True)
+
     api = RadioSession(
         hass=hass,
         connection_type=CONNECTION_TYPE_BLE,
         ble_address=data[CONF_BLE_ADDRESS],
-    ) 
+    )
     return await validate_common(api)
 
 
-async def validate_tcp_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
+async def validate_tcp_input(
+    hass: HomeAssistant,
+    data: dict[str, Any],
+    entry: config_entries.ConfigEntry | None = None,
+) -> dict[str, Any]:
     """Validate the user input allows us to connect to the TCP device."""
+    if entry is not None:
+        existing = _running_link(
+            hass,
+            entry,
+            CONNECTION_TYPE_TCP,
+            tcp_host=data[CONF_TCP_HOST],
+            tcp_port=data[CONF_TCP_PORT],
+        )
+        if existing is not None:
+            return await validate_common(existing, already_connected=True)
+
     api = RadioSession(
         hass=hass,
         connection_type=CONNECTION_TYPE_TCP,
@@ -313,7 +409,7 @@ class MeshCoreConfigFlow(config_entries.ConfigFlow, domain=DOMAIN): # type: igno
 
         if user_input is not None:
             try:
-                info = await validate_usb_input(self.hass, user_input)
+                info = await validate_usb_input(self.hass, user_input, entry=entry)
                 return await self._reconfigure_save({
                     CONF_CONNECTION_TYPE: CONNECTION_TYPE_USB,
                     CONF_USB_PATH: user_input[CONF_USB_PATH],
@@ -343,7 +439,7 @@ class MeshCoreConfigFlow(config_entries.ConfigFlow, domain=DOMAIN): # type: igno
 
         if user_input is not None:
             try:
-                info = await validate_ble_input(self.hass, user_input)
+                info = await validate_ble_input(self.hass, user_input, entry=entry)
                 return await self._reconfigure_save({
                     CONF_CONNECTION_TYPE: CONNECTION_TYPE_BLE,
                     CONF_BLE_ADDRESS: user_input[CONF_BLE_ADDRESS],
@@ -381,7 +477,7 @@ class MeshCoreConfigFlow(config_entries.ConfigFlow, domain=DOMAIN): # type: igno
 
         if user_input is not None:
             try:
-                info = await validate_tcp_input(self.hass, user_input)
+                info = await validate_tcp_input(self.hass, user_input, entry=entry)
                 return await self._reconfigure_save({
                     CONF_CONNECTION_TYPE: CONNECTION_TYPE_TCP,
                     CONF_TCP_HOST: user_input[CONF_TCP_HOST],
