@@ -259,3 +259,10 @@ def test_a_connection_change_reloads():
     old = Settings.from_entry(entry({"connection_type": "tcp", "tcp_host": "a"}))
     new = Settings.from_entry(entry({"connection_type": "tcp", "tcp_host": "b"}))
     assert CONFIG.diff_settings(old, new) == "reload"
+
+
+def test_a_companion_name_change_reloads():
+    """A reconfigured companion name reaches the coordinator and device."""
+    old = Settings.from_entry(entry({"connection_type": "tcp", "name": "Old Radio"}))
+    new = Settings.from_entry(entry({"connection_type": "tcp", "name": "New Radio"}))
+    assert CONFIG.diff_settings(old, new) == "reload"
