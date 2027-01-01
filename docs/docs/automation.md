@@ -181,6 +181,41 @@ actions:
 mode: single
 ```
 
+### Wait for the result of one message
+
+This script sends a direct message, then waits for the final `meshcore_delivery_update` of that message only. It does nothing more if the message did not leave the companion.
+
+```yaml
+sequence:
+  - action: meshcore.send_message
+    data:
+      pubkey_prefix: "def456abc012"
+      message: "Gate open"
+    response_variable: sent
+  - condition: template
+    value_template: "{{ sent.send_id is not none }}"
+  - repeat:
+      sequence:
+        - wait_for_trigger:
+            - trigger: event
+              event_type: meshcore_delivery_update
+              event_data:
+                outgoing: true
+                progressive: false
+          timeout: "00:01:00"
+      until: >-
+        {{ wait.trigger is none
+           or wait.trigger.event.data.send_id == sent.send_id }}
+  - condition: template
+    value_template: "{{ wait.trigger is none or not wait.trigger.event.data.ack_received }}"
+  - action: persistent_notification.create
+    data:
+      title: "MeshCore"
+      message: "No ACK for the gate message"
+```
+
+Compare `send_id` in the `until` template, as shown. Do not put `"{{ sent.send_id }}"` in `event_data`: Home Assistant changes an ID that has only digits to a number, and the trigger then never matches.
+
 ### Log final delivery results
 
 Each outgoing message gets one final `meshcore_delivery_update` with `progressive: false`.

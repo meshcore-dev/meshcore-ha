@@ -682,8 +682,8 @@ def _node_has_tracked_subscription(coordinator, pubkey_prefix: str) -> bool:
 async def async_setup_services(hass: HomeAssistant) -> None:
     """Set up services for MeshCore integration."""
     
-    async def async_send_message_service(call: ServiceCall) -> None:
-        """Handle sending a message service call."""
+    async def async_send_message_service(call: ServiceCall) -> dict[str, Any]:
+        """Send a direct message and return its send_id, or None if it did not leave."""
         message = call.data[ATTR_MESSAGE]
 
         # Check which target identifier was provided. The schema cannot express
@@ -753,7 +753,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                             message_type="direct",
                             target=target_identifier,
                         )
-                        return
+                        return {"send_id": None}
 
                     try:
                         coordinator.require_mesh_budget(
@@ -1089,6 +1089,8 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                                 _wait_for_ack_and_notify(),
                                 name=f"{DOMAIN}_ack_{send_id}",
                             )
+
+                        return {"send_id": send_id}
                 except HomeAssistantError:
                     if collector is not None:
                         collector.close()
@@ -1119,9 +1121,10 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                     message_type="direct",
                     target=target_identifier,
                 )
+        return {"send_id": None}
 
-    async def async_send_channel_message_service(call: ServiceCall) -> None:
-        """Handle sending a channel message service call."""
+    async def async_send_channel_message_service(call: ServiceCall) -> dict[str, Any]:
+        """Send a channel message and return its send_id, or None if it did not leave."""
         channel_idx = call.data[ATTR_CHANNEL_IDX]
         message = call.data[ATTR_MESSAGE]
         scope = call.data.get(ATTR_SCOPE)
@@ -1238,6 +1241,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                                     )
 
                         # Create outgoing message event data
+                        send_id = uuid.uuid4().hex[:8]
                         outgoing_msg = {
                             "message": message,
                             "device": config_entry_id,
@@ -1246,12 +1250,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                             "timestamp": int(time.time()),
                             "channel_idx": channel_idx,
                             "send_timestamp": send_timestamp,
-                            "send_id": uuid.uuid4().hex[:8],
+                            "send_id": send_id,
                             "scope": scope,
                             "truncated": truncated,
                         }
                         # Fire event for outgoing message to update message-related entities
                         fire_message_sent(hass, coordinator.config_entry, outgoing_msg)
+                        return {"send_id": send_id}
                 except HomeAssistantError:
                     raise
                 except Exception as ex:
@@ -1278,6 +1283,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                     message_type="channel",
                     channel_idx=channel_idx,
                 )
+        return {"send_id": None}
 
     # Create combined message script service
     async def async_message_script_service(call: ServiceCall) -> dict[str, Any] | None:
@@ -1921,6 +1927,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SEND_MESSAGE,
         async_send_message_service,
         schema=SEND_MESSAGE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
     
     hass.services.async_register(
@@ -1928,6 +1935,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SEND_CHANNEL_MESSAGE,
         async_send_channel_message_service,
         schema=SEND_CHANNEL_MESSAGE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
     )
     
     # Register the execute command services

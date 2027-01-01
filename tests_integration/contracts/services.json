@@ -1,5 +1,5 @@
 {
-  "send_message": {"response": "none", "schema": {"required": false, "extra": 0, "fields": {
+  "send_message": {"response": "optional", "schema": {"required": false, "extra": 0, "fields": {
     "Exclusive:node_id": {"validator": "homeassistant.helpers.config_validation.string", "group": "target"},
     "Exclusive:pubkey_prefix": {"validator": "homeassistant.helpers.config_validation.string", "group": "target"},
     "Required:message": {"validator": "homeassistant.helpers.config_validation.string"},
@@ -8,7 +8,7 @@
     "Optional:flood_fallback": {"validator": "homeassistant.helpers.config_validation.boolean", "default": false},
     "type:Required": {"validator": {"Any": ["node_id", "pubkey_prefix"]}}
   }}},
-  "send_channel_message": {"response": "none", "schema": {"required": false, "extra": 0, "fields": {
+  "send_channel_message": {"response": "optional", "schema": {"required": false, "extra": 0, "fields": {
     "Required:channel_idx": {"validator": {"All": [{"Coerce": "int"}, {"Range": [0, null, true, true]}]}},
     "Required:message": {"validator": "homeassistant.helpers.config_validation.string"},
     "Optional:entry_id": {"validator": "homeassistant.helpers.config_validation.string"},

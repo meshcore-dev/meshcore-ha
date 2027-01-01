@@ -135,8 +135,8 @@ For a service that returns data, pass `return_response=True` (Python) or `return
 
 | Service | Fields | Response | Stability |
 |---|---|---|---|
-| `meshcore.send_message` | `message`, and `node_id` or `pubkey_prefix` (one of the two); optional `max_attempts` (1 to 3, default 1) and `flood_fallback` (default false) | none | stable |
-| `meshcore.send_channel_message` | `channel_idx`, `message`, `scope` (optional) | none | stable |
+| `meshcore.send_message` | `message`, and `node_id` or `pubkey_prefix` (one of the two); optional `max_attempts` (1 to 3, default 1) and `flood_fallback` (default false) | `{"send_id": "..."}` (optional) | stable |
+| `meshcore.send_channel_message` | `channel_idx`, `message`, `scope` (optional) | `{"send_id": "..."}` (optional) | stable |
 | `meshcore.get_contacts` | none | `{"contacts": [...]}` | stable |
 | `meshcore.get_discovered_contact` | `pubkey_prefix` (2 characters minimum) | `{"contact": {...}}` | stable |
 | `meshcore.get_channels` | none | `{"channels": [...]}` | stable |
@@ -146,7 +146,8 @@ For a service that returns data, pass `return_response=True` (Python) or `return
 
 For the response fields and the error codes, see [Services: Query services](services.md#query-services). An integration can rely on these rules:
 
-- Check for `error` before you read the data. A failed query returns an empty list or `null`, and an `error` key. Only a traffic policy refusal raises an error.
+- `send_message` and `send_channel_message` return `{"send_id": null}` if the message did not leave the companion and the call did not raise an error. See [Services: Send response](services.md#send-response).
+- For the query services, check for `error` before you read the data. A failed query returns an empty list or `null`, and an `error` key. Only a traffic policy refusal raises an error.
 - The `get_discovered_contact` prefix match is case-sensitive.
 - `last_advert` in `get_contacts` comes from the clock of the advertising node.
 - `trace` needs a contact on the companion. It can take approximately 90 seconds when it must first discover a route. Treat an unknown `trace` error code as diagnostic text.
