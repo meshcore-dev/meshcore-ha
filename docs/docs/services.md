@@ -11,8 +11,8 @@ The integration registers 15 services in the `meshcore` domain. For event fields
 
 | Service | Purpose | Response | Admin only | Governed lane |
 |---|---|---|---|---|
-| [`send_message`](#send-message) | Send a direct message to a contact | None | No | Messages |
-| [`send_channel_message`](#send-channel-message) | Send a message to a channel | None | No | Messages |
+| [`send_message`](#send-message) | Send a direct message to a contact | Optional | No | Messages |
+| [`send_channel_message`](#send-channel-message) | Send a message to a channel | Optional | No | Messages |
 | [`send_ui_message`](#send-ui-message) | Send the text in the UI helpers | Optional | No | Messages |
 | [`execute_command`](#execute-command) | Run one companion command | Optional | Yes | Mesh commands only |
 | [`execute_command_ui`](#execute-command-ui) | Run the command in the UI helper | Optional | Yes | Mesh commands only |
@@ -117,6 +117,27 @@ If the message does not leave the companion, the integration fires `meshcore_mes
 - The firmware refuses a direct message over 160 bytes (UTF-8) instead of cutting it, so the integration checks the length first and fails the call with the size and the limit. Without that check the radio reports the refusal as a full contact table, which does not name the real cause. A direct message carries no name prefix, so the whole 160 bytes are yours.
 - There is no `truncate` option here, unlike [Send Channel Message](#send-channel-message): the radio never sends part of an over-long direct message, so cutting one would invent a message the radio would not have sent.
 
+### Send response
+
+`send_message` and `send_channel_message` can return the `send_id` of the message. Request it with `response_variable`:
+
+```yaml
+- action: meshcore.send_message
+  data:
+    pubkey_prefix: "def456abc012"
+    message: "Hello from Home Assistant"
+  response_variable: sent
+```
+
+```json
+{"send_id": "1a2b3c4d"}
+```
+
+- All events of this message carry the same `send_id`. To wait for the result of one message, see [Automation: Wait for the result of one message](automation.md#wait-for-the-result-of-one-message).
+- The response comes when the companion accepts the message. It does not confirm delivery.
+- The first `meshcore_message_sent` event fires before the caller gets the response. A listener must accept an event whose `send_id` it does not know yet.
+- `send_id` is `null` if the message did not leave the companion and the call did not fail. The `meshcore_message_send_failed` event gives the reason. If no entry matches the call, no event fires.
+
 ### Retries and flood fallback
 
 `max_attempts` and `flood_fallback` are opt-in per call. Without them, the integration sends once and the events are unchanged.
@@ -168,6 +189,7 @@ data:
   ```
 
   The firmware cuts over-long channel text on its own and says nothing, so this option puts that cut in the integration, where the length is known and reported. The `meshcore_message_sent` event carries `truncated: true` when the text was cut, and `message` holds the bytes that went out, not what you passed in.
+- The service can return the `send_id` of the message. See [Send response](#send-response).
 - A failed send fires `meshcore_message_send_failed` with `message_type: channel`. The `reason` values are the same as for `send_message`, except `contact_not_found`. `too_long` fires only when `truncate` is off.
 
 ## Send UI Message

@@ -47,7 +47,7 @@ CAUTION: Do not enable **Expose Node Secrets in Events** on a shared system. Eac
 
 ## Message event order
 
-Use `send_id` to connect the events of one outgoing message. Only `send_message`, `send_channel_message` and `send_ui_message` fire outgoing events. A message that you send with `execute_command` (for example `send_msg`) fires none.
+Use `send_id` to connect the events of one outgoing message. `send_message` and `send_channel_message` can return it: see [Send response](services.md#send-response). Only `send_message`, `send_channel_message` and `send_ui_message` fire outgoing events. A message that you send with `execute_command` (for example `send_msg`) fires none.
 
 ### Outgoing direct message
 

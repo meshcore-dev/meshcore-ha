@@ -381,3 +381,99 @@ async def test_direct_message_over_the_firmware_limit_is_refused(hass, services)
     assert [(e["message_type"], e["detail"]) for e in failed if e["reason"] == "too_long"] == [
         ("direct", "161 bytes, limit 160")
     ]
+
+
+def _direct_contact(services):
+    contact = {"public_key": "ab" * 32, "adv_name": "PeerNode",
+               "out_path_len": 0, "out_path_hash_mode": 0}
+    services.api.contacts[contact["public_key"]] = contact
+    return contact
+
+
+@pytest.mark.parametrize("max_attempts", [1, 3])
+async def test_send_message_returns_the_send_id_of_its_events(
+    hass, services, freezer, max_attempts
+):
+    freezer.move_to("2026-10-27 12:00:00+00:00")
+    contact = _direct_contact(services)
+    retry_args = {"timestamp": int(time.time()), "attempt": 0} if max_attempts > 1 else {}
+    # An empty payload carries no expected_ack, so the ACK wait ends at once.
+    services.radio.script[services.radio.key("send_msg", contact, "hi", **retry_args)] = Event(
+        EventType.OK, {}
+    )
+    sent_events = []
+    hass.bus.async_listen("meshcore_message_sent", lambda event: sent_events.append(event.data))
+
+    response = await _call(
+        hass,
+        "send_message",
+        {"pubkey_prefix": contact["public_key"][:12], "message": "hi",
+         "max_attempts": max_attempts},
+        response=True,
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert list(response) == ["send_id"]
+    assert len(response["send_id"]) == 8
+    assert [e["send_id"] for e in sent_events] == [response["send_id"]] * 2
+
+
+async def test_send_channel_message_returns_the_send_id_of_its_event(hass, services, freezer):
+    services.api.self_info = {"name": "Gorsag"}
+    freezer.move_to("2026-10-27 12:00:00+00:00")
+    _script_channel_send(services, 1, "hi", int(time.time()))
+    sent_events = []
+    hass.bus.async_listen("meshcore_message_sent", lambda event: sent_events.append(event.data))
+
+    response = await _call(
+        hass, "send_channel_message", {"channel_idx": 1, "message": "hi"}, response=True
+    )
+    await hass.async_block_till_done()
+
+    assert list(response) == ["send_id"]
+    assert len(response["send_id"]) == 8
+    assert [e["send_id"] for e in sent_events] == [response["send_id"]]
+
+
+@pytest.mark.parametrize("service,reason", [
+    ("send_message", "not_connected"),
+    ("send_message", "rejected"),
+    ("send_message", "send_failed"),
+    ("send_message", "contact_not_found"),
+    ("send_message", None),
+    ("send_channel_message", "not_connected"),
+    ("send_channel_message", "rejected"),
+    ("send_channel_message", "send_failed"),
+    ("send_channel_message", None),
+])
+async def test_a_send_that_does_not_leave_returns_a_null_send_id(
+    hass, services, freezer, service, reason
+):
+    """Asking for a response must not turn a reported failure into an error."""
+    freezer.move_to("2026-10-27 12:00:00+00:00")
+    services.api.self_info = {"name": "Gorsag"}
+    contact = _direct_contact(services)
+    if service == "send_message":
+        data = {"pubkey_prefix": contact["public_key"][:12], "message": "hi"}
+        key = services.radio.key("send_msg", contact, "hi")
+    else:
+        data = {"channel_idx": 1, "message": "hi"}
+        key = services.radio.key("send_chan_msg", 1, "hi", timestamp=int(time.time()))
+    if reason == "not_connected":
+        services.api.connected = False
+    elif reason == "rejected":
+        services.radio.script[key] = Event(EventType.ERROR, {"reason": "refused"})
+    elif reason == "send_failed":
+        services.radio.script[key] = RuntimeError("link lost")
+    elif reason == "contact_not_found":
+        services.api.contacts.clear()
+    else:  # The call names an entry that is not loaded: nothing is sent or fired.
+        data["entry_id"] = "missing"
+    failed = []
+    hass.bus.async_listen("meshcore_message_send_failed", lambda event: failed.append(event.data))
+
+    response = await _call(hass, service, data, response=True)
+    await hass.async_block_till_done()
+
+    assert response == {"send_id": None}
+    assert [e["reason"] for e in failed] == ([reason] if reason else [])
