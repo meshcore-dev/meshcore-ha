@@ -360,6 +360,7 @@ async def test_service_event_contracts(
         EventType.MSG_SENT, {}
     )
     radio.script[("send_chan_msg", 1, "Hello", (("timestamp", NOW),))] = Event(EventType.OK, {})
+    radio.script[("set_flood_scope", None)] = Event(EventType.OK, {})
     radio.script[("get_bat",)] = Event(EventType.BATTERY, {"level": 50})
     await async_setup_services(hass)
     for service, data in [
