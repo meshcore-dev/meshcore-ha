@@ -81,6 +81,7 @@ async def _build(hass: HomeAssistant, policy: str) -> SimpleNamespace:
 
     radio = FakeRadio()
     await radio.start()
+    radio.script[("set_flood_scope", None)] = Event(EventType.OK, {})
     radio.contacts = {CONTACT["public_key"]: dict(CONTACT)}
     api = RadioSession(hass=hass, connection_type="tcp", tcp_host="fixture.invalid")
     api._mesh_core = radio

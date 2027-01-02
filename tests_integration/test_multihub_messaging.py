@@ -23,6 +23,7 @@ from tests.support.session import stub_session
 
 def _coordinator(contacts=None):
     commands = SimpleNamespace(
+        set_flood_scope=AsyncMock(return_value=Event(EventType.OK, {})),
         get_bat=AsyncMock(return_value=Event(EventType.BATTERY, {"level": 50})),
         send_chan_msg=AsyncMock(return_value=Event(EventType.OK, {})),
         send_msg=AsyncMock(return_value=Event(EventType.ERROR, {"reason": "test"})),

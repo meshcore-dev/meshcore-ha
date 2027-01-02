@@ -1180,21 +1180,20 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                         )
                         raise
 
-                    # Set flood scope before sending if requested, then always reset.
+                    # Establish the scope even for global sends. A previous reset
+                    # may have failed; never inherit uncertain device state.
                     async with api.transaction():
-                        if scope is not None:
-                            _LOGGER.debug("Setting flood scope to: %s", scope)
-                            scope_result = await api.exchange("set_flood_scope", scope)
-                            if scope_result.type == EventType.ERROR:
-                                _LOGGER.warning(
-                                    "Failed to set flood scope %s: %s", scope, scope_result.payload
-                                )
-
-                        # Capture a fallback timestamp before sending.
-                        # The actual device timestamp may differ from the HA server clock.
-                        fallback_timestamp = int(time.time())
-
                         try:
+                            try:
+                                scope_result = await api.exchange("set_flood_scope", scope)
+                                if getattr(scope_result, "type", None) != EventType.OK:
+                                    raise HomeAssistantError("Flood scope was not acknowledged")
+                            except Exception as ex:
+                                raise HomeAssistantError(
+                                    "Message not sent: could not confirm the requested flood scope"
+                                ) from ex
+
+                            fallback_timestamp = int(time.time())
                             result = await api.exchange(
                                 "send_chan_msg",
                                 channel_idx,
@@ -1202,9 +1201,31 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                                 timestamp=fallback_timestamp,
                             )
                         finally:
-                            if scope is not None:
-                                _LOGGER.debug("Resetting flood scope after send")
-                                await api.exchange("set_flood_scope", None)
+                            # Cleanup must not hide a send/set error, turn an
+                            # accepted transmission into a retry, or swallow cancellation.
+                            from homeassistant.components import persistent_notification
+
+                            notification_id = f"meshcore_scope_reset_{config_entry_id}"
+                            try:
+                                reset_result = await api.exchange("set_flood_scope", None)
+                                if getattr(reset_result, "type", None) != EventType.OK:
+                                    raise HomeAssistantError("Flood scope reset was not acknowledged")
+                            except Exception:
+                                _LOGGER.warning(
+                                    "Flood scope cleanup failed for %s; transmission is not retried",
+                                    config_entry_id, exc_info=True,
+                                )
+                                persistent_notification.async_create(
+                                    hass,
+                                    "The radio did not confirm clearing its flood scope. "
+                                    "A message may already have been sent: do not resend it "
+                                    "just because of this warning. The next channel send will "
+                                    "require explicit scope confirmation before transmitting.",
+                                    title="MeshCore flood scope cleanup failed",
+                                    notification_id=notification_id,
+                                )
+                            else:
+                                persistent_notification.async_dismiss(hass, notification_id)
 
                     if result.type == EventType.ERROR:
                         _LOGGER.warning(

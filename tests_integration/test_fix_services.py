@@ -1,10 +1,11 @@
 """Regression coverage for CLI safety, routing, trace and contact services."""
 
+import asyncio
 import logging
 import time
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -29,6 +30,7 @@ async def services(hass):
     entry.add_to_hass(hass)
     radio = FakeRadio()
     await radio.start()
+    radio.script[("set_flood_scope", None)] = Event(EventType.OK, {})
     api = StubSession(radio, connected=True)
     coordinator = MeshCoreDataUpdateCoordinator(
         hass, logging.getLogger(__name__), DOMAIN, timedelta(seconds=30), api, entry
@@ -47,6 +49,112 @@ async def _call(hass, service, data, response=False):
     return await hass.services.async_call(
         DOMAIN, service, data, blocking=True, return_response=response
     )
+
+
+@pytest.mark.parametrize("outcome", [Event(EventType.ERROR, {}), None, TimeoutError(), OSError(), Event(EventType.BATTERY, {})])
+async def test_channel_scope_failure_never_sends(hass, services, outcome):
+    services.api.exchange = AsyncMock(side_effect=[outcome, Event(EventType.OK, {})])
+    with pytest.raises(HomeAssistantError, match="Message not sent"):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    assert [c.args for c in services.api.exchange.await_args_list] == [
+        ("set_flood_scope", "test-a"), ("set_flood_scope", None),
+    ]
+
+
+@pytest.mark.parametrize("outcome", [Event(EventType.ERROR, {}), None, TimeoutError(), OSError()])
+async def test_reset_failure_preserves_success_and_warns(hass, services, outcome):
+    events, failures = [], []
+    hass.bus.async_listen("meshcore_message_sent", lambda e: events.append(e.data))
+    hass.bus.async_listen("meshcore_message_send_failed", lambda e: failures.append(e.data))
+    services.api.exchange = AsyncMock(side_effect=[Event(EventType.OK, {}), Event(EventType.OK, {}), outcome])
+    with patch("homeassistant.components.persistent_notification.async_create") as notify:
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    await hass.async_block_till_done()
+    assert [e["message"] for e in events] == ["synthetic"]
+    assert not failures
+    notify.assert_called_once()
+    assert "do not resend" in notify.call_args.args[1]
+    assert [c.args[0] for c in services.api.exchange.await_args_list].count("send_chan_msg") == 1
+
+
+async def test_failed_reset_cannot_leak_into_next_global_send(hass, services):
+    ok = Event(EventType.OK, {})
+    services.api.exchange = AsyncMock(side_effect=[ok, ok, None, None, ok])
+    await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "first", "scope": "test-a"})
+    with pytest.raises(HomeAssistantError, match="Message not sent"):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "second"})
+    assert [c.args[:2] for c in services.api.exchange.await_args_list] == [
+        ("set_flood_scope", "test-a"), ("send_chan_msg", 0), ("set_flood_scope", None),
+        ("set_flood_scope", None), ("set_flood_scope", None),
+    ]
+
+
+async def test_send_error_is_not_hidden_by_reset_error(hass, services):
+    services.api.exchange = AsyncMock(side_effect=[Event(EventType.OK, {}), HomeAssistantError("original send failure"), OSError("reset")])
+    with pytest.raises(HomeAssistantError, match="original send failure"):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    assert services.api.exchange.await_count == 3
+
+
+async def test_scope_cancellation_cleans_up_without_sending(hass, services):
+    services.api.exchange = AsyncMock(side_effect=[asyncio.CancelledError(), Event(EventType.OK, {})])
+    with pytest.raises(asyncio.CancelledError):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    assert [c.args for c in services.api.exchange.await_args_list] == [
+        ("set_flood_scope", "test-a"), ("set_flood_scope", None),
+    ]
+
+
+@pytest.mark.parametrize("scope", [None, "test-b", "*"])
+async def test_channel_scope_is_confirmed_and_reset(hass, services, scope):
+    services.api.exchange = AsyncMock(return_value=Event(EventType.OK, {}))
+    data = {"channel_idx": 0, "message": "synthetic"}
+    if scope is not None:
+        data["scope"] = scope
+    with patch("homeassistant.components.persistent_notification.async_dismiss") as dismiss:
+        await _call(hass, "send_channel_message", data)
+    assert [c.args[:2] for c in services.api.exchange.await_args_list] == [
+        ("set_flood_scope", scope), ("send_chan_msg", 0), ("set_flood_scope", None),
+    ]
+    dismiss.assert_called_once_with(hass, "meshcore_scope_reset_services")
+
+
+async def test_send_cancellation_still_resets_scope(hass, services):
+    services.api.exchange = AsyncMock(side_effect=[Event(EventType.OK, {}), asyncio.CancelledError(), Event(EventType.OK, {})])
+    with pytest.raises(asyncio.CancelledError):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    assert services.api.exchange.await_args_list[-1].args == ("set_flood_scope", None)
+
+
+async def test_set_error_survives_failed_cleanup(hass, services):
+    services.api.exchange = AsyncMock(side_effect=[None, OSError("cleanup failed")])
+    with pytest.raises(HomeAssistantError, match="Message not sent"):
+        await _call(hass, "send_channel_message", {"channel_idx": 0, "message": "synthetic", "scope": "test-a"})
+    assert services.api.exchange.await_count == 2
+
+
+async def test_competing_channel_scopes_stay_in_their_transactions(hass, services, monkeypatch):
+    from custom_components.meshcore.radio import RadioSession
+
+    monkeypatch.setattr("custom_components.meshcore.services.time.time", lambda: 1700000000)
+    api = RadioSession(hass=hass, connection_type="tcp", tcp_host="fixture.invalid")
+    api._mesh_core = services.radio
+    api._connected = True
+    services.coordinator.api = api
+    async def accepted():
+        await asyncio.sleep(0)
+        return Event(EventType.OK, {})
+    for scope in ("test-a", "test-b"):
+        services.radio.script[("set_flood_scope", scope)] = accepted
+        services.radio.script[services.radio.key("send_chan_msg", 0, scope, timestamp=1700000000)] = Event(EventType.OK, {})
+    await asyncio.gather(*(
+        _call(hass, "send_channel_message", {"channel_idx": 0, "message": scope, "scope": scope})
+        for scope in ("test-a", "test-b")
+    ))
+    assert [c[:2] for c in services.radio.calls] == [
+        ("set_flood_scope", "test-a"), ("send_chan_msg", 0), ("set_flood_scope", None),
+        ("set_flood_scope", "test-b"), ("send_chan_msg", 0), ("set_flood_scope", None),
+    ]
 
 
 def _helper(hass, entry, suffix, state, attributes=None, domain="select"):
@@ -220,7 +328,11 @@ async def test_ui_message_returns_success(hass, services, monkeypatch):
     _helper(hass, services.entry, "message_input", "hello", domain="text")
     services.radio.script[services.radio.key("send_chan_msg", 0, "hello", timestamp=1700000000)] = Event(EventType.MSG_SENT, {})
     assert await _call(hass, "send_ui_message", {}, True) == {"success": True}
-    assert services.radio.calls[-1] == services.radio.key("send_chan_msg", 0, "hello", timestamp=1700000000)
+    assert services.radio.calls == [
+        ("set_flood_scope", None),
+        services.radio.key("send_chan_msg", 0, "hello", timestamp=1700000000),
+        ("set_flood_scope", None),
+    ]
 
 
 @pytest.mark.parametrize("service,helper,command", [
