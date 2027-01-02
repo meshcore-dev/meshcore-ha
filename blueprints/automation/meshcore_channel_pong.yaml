@@ -1,0 +1,80 @@
+blueprint:
+  name: MeshCore channel ping responder
+  description: >-
+    Reply to an exact ping on one channel of one companion. Replies report
+    reception at this station, not the return route. Use one responder per
+    local test channel. Requires MeshCore integration 3.0.11 or later.
+  domain: automation
+  source_url: https://github.com/meshcore-dev/meshcore-ha/blob/main/blueprints/automation/meshcore_channel_pong.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    companion:
+      name: Companion
+      selector:
+        device:
+          integration: meshcore
+    channel_idx:
+      name: Test channel index
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+    station:
+      name: Station name or location
+      selector:
+        text:
+    scope:
+      name: Reply flood scope
+      description: Optional region name. Empty sends without a region scope.
+      default: ""
+      selector:
+        text:
+    cooldown:
+      name: Minimum time between replies
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 3600
+          unit_of_measurement: seconds
+          mode: box
+
+mode: single
+max_exceeded: silent
+variables:
+  station: !input station
+  reply_scope: !input scope
+triggers:
+  - trigger: event
+    event_type: meshcore_message
+    event_data:
+      message_type: channel
+      device_id: !input companion
+      channel_idx: !input channel_idx
+conditions:
+  - condition: template
+    value_template: >-
+      {{ not (trigger.event.data.outgoing | default(false))
+         and trigger.event.data.message | default('') | trim | lower == 'ping' }}
+actions:
+  - variables:
+      reply: >-
+        {% set d = trigger.event.data %}
+        {% set copies = d.get('rx_log_data', []) %}
+        {% set rx = copies[0] if copies else {} %}
+        Pong! {{ station | trim | truncate(40, true, '') }}
+        | Hops {{ d.get('hop_count', '?') }}
+        {% if d.get('snr') is not none %}| SNR {{ d.snr }} dB{% endif %}
+        {% if rx.get('rssi') is not none %}| RSSI {{ rx.rssi }} dBm{% endif %}
+        {% if rx.get('path') %}| Path {{ rx.path }} ({{ rx.get('path_hash_size', '?') }} B/hop){% endif %}
+  - action: meshcore.send_channel_message
+    data:
+      entry_id: "{{ trigger.event.data.entry_id }}"
+      channel_idx: !input channel_idx
+      message: "{{ reply.split() | join(' ') }}"
+      scope: "{{ reply_scope }}"
+      truncate: true
+  - delay:
+      seconds: !input cooldown

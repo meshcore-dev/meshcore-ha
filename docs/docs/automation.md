@@ -32,6 +32,32 @@ conditions:
 
 ## Message automations
 
+### Reply to channel pings
+
+Import the [channel ping responder blueprint](https://github.com/meshcore-dev/meshcore-ha/blob/main/blueprints/automation/meshcore_channel_pong.yaml)
+under **Settings > Automations & scenes > Blueprints > Import Blueprint**.
+Choose the companion device (not a tracked repeater), the test channel index,
+and a short station name or location. An incoming message containing exactly
+`ping` (case-insensitive, ignoring surrounding whitespace) receives a `Pong!`
+reply with the receiving station, hop count, and available SNR, RSSI and path
+hashes. No additional bot computer or repeater firmware is required.
+
+The path describes reception at this companion, not the reply route. RSSI
+and path are optional and come from the first matched RX_LOG copy; that copy
+can differ from the one delivering the queued message's hop count and SNR.
+With adaptive delivery enabled, path data may not yet be present. Repeater
+names are not inferred from short hashes, which can be ambiguous.
+
+Use a dedicated local test channel and coordinate with existing responders.
+Select a reply flood scope if your test channel uses a region; an empty scope
+sends without a region scope. The scope is an explicit setting, not inferred
+from an incoming message. The blueprint ignores outgoing messages and uses
+single mode with a default 60-second cooldown: pings during that delay are
+dropped rather than queued. Reloading automations or restarting Home Assistant
+resets an active delay. Long replies are truncated to fit the radio packet.
+Creating an automation from the blueprint enables replies on that channel;
+turn the automation off to stop them.
+
 ### Notify on an incoming direct message
 
 ```yaml
